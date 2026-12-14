@@ -1,4 +1,5 @@
 """Interactive Linux deployment helper for the ATC release directory."""
+import gzip
 import hashlib
 import json
 import os
@@ -99,16 +100,71 @@ def start(version=None):
     raise RuntimeError("启动检查失败 " + last)
 
 
-def backup():
+def database_path():
     config = json.loads(CONFIG.read_text(encoding="utf-8-sig"))
-    db = (APP / config["database"]["path"]).resolve(strict=True)
+    return (APP / config["database"]["path"]).resolve(strict=True)
+
+
+def list_archives():
+    archives = [p for p in SAFE.glob("atc-*/aftn.db.gz")
+                if p.is_file() and not p.is_symlink() and not p.parent.is_symlink()
+                and (p.parent / "verified.sha256").is_file()]
+    return sorted(archives, key=lambda p: p.stat().st_mtime_ns, reverse=True)
+
+
+def checksum(path):
+    sha = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            sha.update(block)
+    return sha.hexdigest()
+
+
+def prune(manual=False):
+    archives = list_archives()
+    if len(archives) <= 3:
+        print("无需清理")
+        return
+    for path in archives[:3]:
+        require(checksum(path) == (path.parent / "verified.sha256").read_text(),
+                "近期备份校验失败，保留所有历史文件")
+    for path in archives[3:]:
+        print("过期数据库快照", path)
+    if manual and input("输入 YES 清理上述快照：") != "YES":
+        return
+    for path in archives[3:]:
+        path.unlink()
+        (path.parent / "verified.sha256").unlink()
+
+
+def show_space():
+    db = database_path()
+    free = shutil.disk_usage(SAFE if SAFE.exists() else SAFE.parent).free
+    print("数据库 %.2f GiB，备份分区可用 %.2f GiB，完整备份建议预留 %.2f GiB" %
+          (db.stat().st_size / 2**30, free / 2**30, db.stat().st_size * 2.1 / 2**30))
+    for path in sorted(SAFE.glob("atc-*/aftn.db*")):
+        print(path, "%.2f GiB" % (path.stat().st_size / 2**30))
+
+
+def needs_snapshot():
+    manifest = json.loads((HERE / "manifest.json").read_text())
+    return manifest.get("database_backup") is not False or any(
+        name.startswith("aftn_web/") and name.endswith(".py") and name != "aftn_web/__init__.py"
+        for name in manifest["files"])
+
+
+def backup(full=True):
+    db = database_path()
     SAFE.mkdir(mode=0o700, exist_ok=True)
-    require(shutil.disk_usage(SAFE).free > 2 * db.stat().st_size, "备份空间不足")
+    if full:
+        require(shutil.disk_usage(SAFE).free > 2.1 * db.stat().st_size, "备份空间不足")
     dest = Path(tempfile.mkdtemp(prefix="atc-", dir=SAFE))
     print("备份目录", dest, flush=True)
     shutil.copyfile(CONFIG, dest / "config.json")
     if (APP / "config").is_dir():
         shutil.copytree(APP / "config", dest / "config", symlinks=True)
+    if not full:
+        return
     from contextlib import closing
     with closing(sqlite3.connect(db.as_uri()+"?mode=ro", uri=True)) as src, \
             closing(sqlite3.connect(str(dest / "aftn.db"))) as dst:
@@ -116,7 +172,35 @@ def backup():
         require(dst.execute("PRAGMA quick_check").fetchall() == [("ok",)], "数据库备份异常")
 
 
+    raw = dest / "aftn.db"
+    archive = dest / "aftn.db.gz"
+    with raw.open("rb") as src, gzip.open(archive, "wb", compresslevel=1) as out:
+        shutil.copyfileobj(src, out, 1024 * 1024)
+    with gzip.open(archive, "rb") as stream:
+        check = hashlib.sha256()
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            check.update(block)
+    require(check.hexdigest() == checksum(raw), "压缩回读失败，保留原始快照")
+    (dest / "verified.sha256").write_text(checksum(archive))
+    raw.unlink()
+    prune()
+
+
 def deploy(action):
+    if action == "space":
+        return show_space()
+    if action == "status":
+        print("PID", process())
+        print("首页", page().decode().split("<title>")[-1].split("</title>")[0][:100])
+        return
+    if action == "clean":
+        return prune(manual=True)
+    if action == "backup":
+        show_space()
+        return backup()
+    force = action == "full"
+    if force:
+        action = "apply"
     version = verify()
     old = APP.with_name(APP.name + ".backup-" + version)
     print("目标", APP, version, "操作", action)
@@ -130,14 +214,16 @@ def deploy(action):
     pid = process()
     if pid:
         page()
-    print("当前 PID", pid)
+    full = force or action == "rollback" or needs_snapshot()
+    show_space()
+    print("当前 PID", pid, "完整备份" if full else "仅程序及配置备份")
     if action == "check":
         return
     require(pid or action == "rollback", "未找到运行实例，请检查 PID")
     if input("将备份并停服，期间可能漏收 UDP。输入 YES 继续：").strip() != "YES":
         print("已取消")
         return
-    backup()
+    backup(full)
     if pid:
         stop(pid)
     else:
@@ -169,11 +255,14 @@ def deploy(action):
 
 if __name__ == "__main__":
     import fcntl
-    options = {"1": "check", "2": "apply", "3": "rollback"}
-    choice = sys.argv[1] if len(sys.argv) > 1 else input("1 预检  2 升级  3 回退  0 退出\n请选择：")
+    options = dict(zip("12345678", ("check", "apply", "full", "rollback", "backup", "space", "clean", "status")))
+    choice = sys.argv[1] if len(sys.argv) > 1 else input(
+        "ATC 综合数据中心 · 部署管理\n"
+        "1 预检           2 智能升级\n3 完整备份升级   4 回退上一版\n"
+        "5 手动备份       6 查看备份和空间\n7 清理历史快照   8 运行状态\n0 退出\n请选择：")
     action = options.get(choice, choice)
     if action not in options.values():
-        sys.exit(0 if choice == "0" else "可选 check / apply / rollback")
+        sys.exit(0 if choice == "0" else "无效选项")
     try:
         fd = os.open(APP, os.O_RDONLY)
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)

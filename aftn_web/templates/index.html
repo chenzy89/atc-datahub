@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ATC综合数据中心 v4.1.1</title>
+<title>ATC综合数据中心 v4.1.2</title>
 <style>
 /* ══════════════════════════════════════════════
    Dark Professional Theme
@@ -660,7 +660,7 @@ canvas#radarMap {
 
 <div class="header">
   <h1>🛩 ATC综合数据中心</h1>
-  <span class="badge">v4.1.1</span> <a href="/operations" target="_blank" rel="noopener" style="color:inherit">运行日报</a>
+  <span class="badge">v4.1.2</span> <a href="/operations" target="_blank" rel="noopener" style="color:inherit">运行日报</a>
   <button class="ai-gear-btn" onclick="openAiConfig()" title="AI 工具配置（API Keys）">⚙️</button>
 </div>
 
@@ -872,25 +872,75 @@ canvas#radarMap {
     #live3dFullscreen #live3dTrailPanel .kmlDel:hover { background: rgba(248,113,113,0.18); color: #fecaca; }
     #live3dFullscreen #live3dTrailPanel .kmlCell.kmlLocal > span { color: #7dd3fc; }
   </style>
+<style>
+#live3dFullscreen {--ice:#74eeff;--edge:rgba(133,205,236,.32);--night:rgba(5,21,38,.94);font-family:"Segoe UI","Microsoft YaHei",sans-serif}
+#live3dCanvasBox::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(180deg,#031426a6,transparent 16%);box-shadow:inset 0 0 85px #00152c45}
+#live3dFullscreen .l3dChip,#live3dFullscreen .l3dPanel,#live3dFullscreen #live3dExitBtn,#live3dFullscreen .skyDock{
+  background:var(--night);border:1px solid var(--edge);border-radius:10px;color:#def2ff;
+  box-shadow:0 6px 20px #0004,inset 0 1px #c3f6ff0c;backdrop-filter:blur(15px)}
+#live3dFullscreen .l3dIconBtn{pointer-events:auto;width:86px;height:38px;gap:9px;font-size:13px;transition:background .15s}
+#live3dFullscreen .l3dIconBtn svg{color:var(--ice)}
+#live3dFullscreen .l3dIconBtn.on{background:#093e52;border-color:#42d7e4;color:#c1ffff}
+#live3dFullscreen .l3dPanel.open{max-width:calc(100vw - 130px);overflow:auto;min-height:38px;position:relative;z-index:6}
+#live3dFullscreen button:focus-visible{outline:2px solid var(--ice)}
+#live3dFullscreen #live3dExitBtn{height:44px;padding:0 17px}
+#live3dFullscreen #live3dExitBtn:hover{color:#ffc6b8;border-color:#f99}
+#live3dFullscreen #live3dUtcChip{height:44px;gap:12px;font-size:13px;color:#9abdd2}
+#live3dFullscreen #live3dUtcChip svg{color:var(--ice);width:23px;height:23px}
+#live3dFullscreen #live3dUtc{color:#e7faff;font:600 16px Consolas,monospace;letter-spacing:1px}
+#live3dFullscreen .skyTitle{font-size:15px;color:white;letter-spacing:2px}
+#live3dFullscreen .skyDivider{border-left:1px solid var(--edge);padding-left:13px}
+#skyMode,#skyCount{font:600 14px Consolas,"Microsoft YaHei",monospace;color:var(--ice)}
+#live3dFullscreen .skyDock{position:absolute;top:76px;right:16px;width:68px;display:grid;padding:5px;gap:3px;box-sizing:border-box}
+#live3dFullscreen .skyDock button{border:0;background:transparent;border-radius:6px;padding:8px 0;cursor:pointer;color:#c5e5f7;font:13px "Microsoft YaHei",sans-serif}
+#live3dFullscreen .skyDock button:hover,#live3dFullscreen .l3dIconBtn:not(.on):not(.warn):hover{background:#15506a;color:white}
+#live3dFullscreen #skyNorth{color:var(--ice);display:grid;justify-items:center;gap:4px}
+#skyDial{display:block;width:42px;height:42px}
+#skySize{border-top:1px solid var(--edge)!important}
+#skySize b{display:block;margin-top:4px;color:var(--ice);font:600 14px Consolas,monospace}
+#live3dFullscreen #skyFocus{display:flex;align-items:center;position:absolute;right:145px;top:14px;height:44px;gap:6px}
+#skyFocus input{width:122px;height:29px;border:0;border-bottom:1px solid var(--edge);background:transparent;color:white;font-size:13px}
+#skyFocus input::placeholder{color:#acc6dc}
+#skyFocus button{background:none;border:0;color:var(--ice);cursor:pointer;font-size:13px}
+#skyNotice{position:absolute;right:146px;top:65px;background:#071c30;color:#ffe7ae;border-radius:6px;padding:6px 12px;pointer-events:none}
+#skyNotice:empty{display:none}
+@media(max-width:880px){ #live3dFullscreen #skyFocus{top:auto;bottom:85px;right:16px}#skyNotice{top:auto;bottom:135px;right:16px}}
+@media(max-width:650px){ #live3dFullscreen .skyTitle,#live3dFullscreen #live3dUtcChip svg,#live3dFullscreen .skyExtra{display:none}#live3dFullscreen #live3dUtcChip{gap:6px;padding:0 7px}#live3dFullscreen .l3dIconBtn{width:40px;font-size:0;gap:0}#live3dFullscreen #live3dExitBtn{padding:0 7px;font-size:12px}#live3dFullscreen .skyDivider{padding-left:4px}}
+@media(max-height:440px){ #live3dFullscreen .skyDock{max-height:calc(100vh - 80px);overflow:auto}}
+</style>
+<form id="skyFocus" class="l3dChip" onsubmit="skyView('focus');return false">
+  <input id="skyCall" maxlength="16" autocomplete="off" placeholder="输入呼号" aria-label="定位当前航班">
+  <button type="submit">定位</button>
+</form>
+<div id="skyNotice" role="status"></div>
+<div class="skyDock">
+  <button id="skyNorth" onclick="skyView('north')" title="保持中心和距离，转向正北">
+    <svg id="skyDial" viewBox="0 0 48 48"><circle cx="24" cy="24" r="22" fill="none" stroke="#477690" stroke-dasharray="1 3"/>
+      <path d="M24 5L33 32L24 27L15 32Z" fill="#65ecff"/><path d="M24 5V27L33 32Z" fill="#199dbf"/>
+      <path d="M19 33L24 42L29 33L24 30Z" fill="#859fb3"/></svg>正北</button>
+  <button onclick="skyView('top')">俯视</button>
+  <button onclick="skyView('oblique')">斜视</button>
+  <button onclick="skyView('all')">全域</button>
+  <button id="skyLight" onclick="skyView('light')" title="切换卫星底图亮度">原色</button>
+  <button id="skySize" onclick="skyView('size')" title="切换航空器符号大小，不改变实际航迹">模型<b id="skyScale">1.5×</b></button>
+</div>
   <div style="position:absolute;top:14px;left:16px;pointer-events:none;">
     <div id="live3dUtcChip" class="l3dChip" style="pointer-events:none;">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <circle cx="12" cy="12" r="9"/>
-        <path d="M12 7v5l3.5 2"/>
-      </svg>
-      <b id="live3dUtc">--:--:--</b>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><path d="M12 12L21 4M12 0V4M0 12H4"/><circle cx="8" cy="14" r="1.5" fill="currentColor"/></svg>
+      <strong class="skyTitle">三维雷达</strong><span id="skyMode">—</span>
+      <span class="skyDivider">目标 <b id="skyCount">0</b></span>
+      <span class="skyDivider">UTC</span><b id="live3dUtc">--:--:--</b>
     </div>
   </div>
   <!-- v3.6.11 保留航迹按钮：位于 HUD 正下方，与 HUD 同高（34px）、左边对齐；点击弹出/收回浮窗 -->
-  <div style="position:absolute;top:58px;left:16px;display:flex;align-items:flex-start;pointer-events:auto;">
+  <div style="position:absolute;top:76px;left:16px;display:flex;align-items:flex-start;pointer-events:none;">
     <button id="live3dKeepBtn" class="l3dChip l3dIconBtn" onclick="toggleKeepPanel()" title="保留航迹数：航班消失后保留其历史航迹；点击展开/收回设置">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M4 19l5.5-6 6.5-3.5L20 6"/>
         <circle cx="4" cy="19" r="1.7"/>
         <circle cx="12" cy="11.6" r="2"/>
         <circle cx="20" cy="6" r="2.3"/>
-      </svg>
-    </button>
+      </svg>保留</button>
     <div id="live3dKeepPanel" class="l3dPanel" title="勾选后航班消失时保留其航迹；右侧数量为保留的历史航迹条数（超出后淘汰最旧的）">
       <input id="live3dKeepChk" type="checkbox" onchange="applyTrailKeep()">
       <label for="live3dKeepChk" style="cursor:pointer;">保留航迹数</label>
@@ -898,14 +948,13 @@ canvas#radarMap {
     </div>
   </div>
   <!-- v3.7.3 图层显隐按钮：位于「保留航迹数」按钮正下方；点击向右滑出含两个勾选项的浮窗 -->
-  <div style="position:absolute;top:102px;left:16px;display:flex;align-items:flex-start;pointer-events:auto;">
+  <div style="position:absolute;top:122px;left:16px;display:flex;align-items:flex-start;pointer-events:none;">
     <button id="live3dLayerBtn" class="l3dChip l3dIconBtn" onclick="toggleLayerPanel()" title="显示图层：航班号 / 轨迹；左键单击飞机可单独开关该航班标牌；点击展开或收回设置">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M12 3l9 5-9 5-9-5 9-5z"/>
         <path d="M3 12.5l9 5 9-5"/>
         <path d="M3 17l9 5 9-5"/>
-      </svg>
-    </button>
+      </svg>图层</button>
     <div id="live3dLayerPanel" class="l3dPanel" title="分别控制呼号标牌、航迹线与体积云的显示/隐藏；设置会记在本机浏览器">
       <input id="live3dLayerCallChk" type="checkbox" checked onchange="applyLiveLayers()">
       <label for="live3dLayerCallChk">航班号</label>
@@ -926,14 +975,13 @@ canvas#radarMap {
     </div>
   </div>
   <!-- v3.7.4 背景底图切换：位于「航班号 / 轨迹」图层按钮正下方；点击向右滑出浮框 -->
-  <div style="position:absolute;top:146px;left:16px;display:flex;align-items:flex-start;pointer-events:auto;">
+  <div style="position:absolute;top:168px;left:16px;display:flex;align-items:flex-start;pointer-events:none;">
     <button id="live3dBgBtn" class="l3dChip l3dIconBtn" onclick="toggleBgPanel()" title="背景底图：高德卫星 / 本机图片 / 海岸线；点击展开或收回设置">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <circle cx="12" cy="12" r="9"/>
         <path d="M3 12h18"/>
         <path d="M12 3a13.4 13.4 0 0 1 3.5 9 13.4 13.4 0 0 1-3.5 9 13.4 13.4 0 0 1-3.5-9A13.4 13.4 0 0 1 12 3z"/>
-      </svg>
-    </button>
+      </svg>底图</button>
     <div id="live3dBgPanel" class="l3dPanel" title="选择 3D 雷达视图的地面背景；「本机图片」仅存于本机浏览器，不会随项目分发">
       <label><input type="radio" name="live3dBg" value="amap" checked onchange="applyLiveBg()">高德卫星</label>
       <label title="勾选后高德卫星改用原 z12 底图（4096×2730），显存从约 416MB/视图降到 43MB/视图；刷新即时生效"><input id="live3dBgZ12Chk" type="checkbox" onchange="applyLiveBg()">z12轻量</label>
@@ -952,14 +1000,13 @@ canvas#radarMap {
   </div>
   <!-- v3.7.32 航图要素显隐：位于背景底图按钮正下方；空域边界轮廓 + 航图定位点符号图标。
        后续可在此浮框继续增加「航线」「扇区」等情报区元素勾选项。 -->
-  <div style="position:absolute;top:190px;left:16px;display:flex;align-items:flex-start;pointer-events:auto;">
+  <div style="position:absolute;top:214px;left:16px;display:flex;align-items:flex-start;pointer-events:none;">
     <button id="live3dMapBtn" class="l3dChip l3dIconBtn" onclick="toggleMapPanel()" title="航图要素：空域 / 定位点（后续将扩展航线、扇区等情报区元素）；点击展开或收回设置">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M3.5 9.5L8 4.5l8 1 4.5 5.5L17 19l-10-.5z"/>
         <circle cx="12" cy="11.5" r="3"/>
         <circle cx="12" cy="11.5" r="0.9" fill="currentColor" stroke="none"/>
-      </svg>
-    </button>
+      </svg>航图</button>
     <div id="live3dMapPanel" class="l3dPanel" title="控制航图固定要素的显示/隐藏（作为底图参考，不随左上角雷达开关隐藏）；设置会记在本机浏览器。后续将扩展：航线、扇区等情报区元素">
       <input id="live3dMapAspChk" type="checkbox" checked onchange="applyMapLayers()">
       <label for="live3dMapAspChk">空域</label>
@@ -968,14 +1015,13 @@ canvas#radarMap {
     </div>
   </div>
   <!-- v3.7.33 KML 轨迹：位于航图要素按钮正下方；列出项目 trails/*.kml + 本机导入文件，勾选即时显示/隐藏徒步轨迹 -->
-  <div style="position:absolute;top:234px;left:16px;display:flex;align-items:flex-start;pointer-events:auto;">
+  <div style="position:absolute;top:260px;left:16px;display:flex;align-items:flex-start;pointer-events:none;">
     <button id="live3dTrailBtn" class="l3dChip l3dIconBtn" onclick="toggleTrailPanel()" title="KML 轨迹：勾选项目 trails 目录或本机导入的 .kml 文件，即可在 3D 地图显示；点击展开或收回设置">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M4 18l4.5-7 4 3 7.5-9"/>
         <circle cx="4" cy="18" r="1.6"/><circle cx="8.5" cy="11" r="1.6"/>
         <circle cx="12.5" cy="14" r="1.6"/><circle cx="20" cy="5" r="1.6"/>
-      </svg>
-    </button>
+      </svg>轨迹</button>
     <div id="live3dTrailPanel" class="l3dPanel" title="勾选要显示的 KML 轨迹；可导入本机 .kml 文件；高度按地形放大系数显示">
       <div class="kmlHead">
         <button type="button" class="kmlImportBtn" onclick="_kmlPickFile()" title="从本机选择一个 .kml 文件，导入后立即在 3D 地图作图">＋ 导入 KML</button>
@@ -11152,6 +11198,9 @@ function openLive3DInner() {
     _showStatus('实时 3D 渲染不可用（' + (err || 'WebGL 创建失败') + '）。', false);
     return;
   }
+  skyLast=0;
+  _$('skyLight').hidden=_live.scene.mode!=='gl';
+  _live.scene.planeSize=_live.scene.ground*.009*skyScale;
   _live.seq = 0;
   _live.radarHidden = false;
   _loadTrailKeep();                     // v3.6.4 恢复「保留航迹数」勾选与数量
@@ -11164,7 +11213,69 @@ function openLive3DInner() {
 }
 
 // ══════════ v3.6.3 HUD 当前 UTC 时钟（每秒刷新，与数据更新无关）══════════
+var skyScale=1.5, skyTimeout, skyDim=true, skyLast=0;
+function skyLabelScale(sprite){
+  var width=320*10.5/(18*Math.max(420,innerHeight)*.96);
+  sprite.scale.set(width,width/5,1);
+}
+
+window.skyView=function(action){
+  var sc=_live.scene;
+  if(!sc) return;
+  var gl=sc.mode==='gl', ctl=sc.controls, v=sc.view;
+  if(action==='light'){
+    skyDim=!skyDim;
+    _$('skyLight').textContent=skyDim?'原色':'暗色';
+    _bgApplyAll();
+    return;
+  }
+  if(action==='size'){
+    skyScale=skyScale===1?1.5:skyScale===1.5?2:skyScale===2?3:1;
+    _$('skyScale').textContent=skyScale+'×';
+    sc.planeSize=sc.ground*.009*skyScale;
+    if(gl && !_live.radarHidden) applyLiveGL();
+    _live.seq++;
+    return;
+  }
+  var t=gl?ctl.target:null;
+  var x=gl?t.x:v.tx,y=gl?t.y:v.cy,z=gl?t.z:v.tz;
+  var az=gl?ctl.getAzimuthalAngle():-v.yaw;
+  var pitch=gl?Math.PI/2-ctl.getPolarAngle():v.pitch;
+  var dist=gl?sc.camera.position.distanceTo(t):v.dist;
+  if(action==='north') az=0;
+  if(action==='top') pitch=Math.PI/2-.001;
+  if(action==='oblique') pitch=.55;
+  if(action==='all'){
+    x=z=az=0;y=_liveBox.altMax*VERT_EXAG*.35;pitch=1.45;
+    dist=sc.ground*.78*Math.max(1,innerHeight/innerWidth);
+  }
+  if(action==='focus'){
+    var cs=_$('skyCall').value.trim().toUpperCase();
+    var f=_live.flights.find(function(a){return a.cs===cs;});
+    if(!f || _liveRadarOff()){
+      _$('skyNotice').textContent='当前视图未找到该呼号';
+      clearTimeout(skyTimeout);
+      skyTimeout=setTimeout(function(){_$('skyNotice').textContent='';},2800);
+      return;
+    }
+    x=(f.lon-sc.lon0)*sc.mLon;z=-(f.lat-sc.lat0)*sc.mLat;y=Math.max(f.alt*VERT_EXAG,60);
+    pitch=.41;az=-f.hd*Math.PI/180+2.32;dist=sc.planeSize*4;
+    _$('skyNotice').textContent='';
+  }
+  if(gl){
+    ctl.target.set(x,y,z);
+    sc.camera.position.set(x+dist*Math.cos(pitch)*Math.sin(az),y+dist*Math.sin(pitch),z+dist*Math.cos(pitch)*Math.cos(az));
+    ctl.update();
+  }else{
+    Object.assign(v,{tx:x,cy:y,tz:z,dist:dist,yaw:-az,pitch:pitch});
+    sc._staticKey=null;sc._lastKey=null;
+  }
+};
 function _paintLiveClock() {
+  var off=_liveRadarOff(), count=off?0:_live.flights.length;
+  _$('skyMode').textContent=off?'已关闭':window._replayActive?'回放':!skyLast?'等待数据':Date.now()-skyLast>8000?'更新延迟':count?'实时':'暂无目标';
+  _$('skyCount').textContent=count;
+
   var el = _$('live3dUtc');
   if (!el) return;
   var d = new Date();
@@ -11695,6 +11806,7 @@ function liveApply(data) {
                     adep: t.adep || '', adest: t.adest || '' });
       }
       try { _liveTrailData(list); } catch (e1) { _liveErrShow('_liveTrailData: ' + (e1 && e1.message ? e1.message : e1)); }  // v3.6.13 轨迹出错不阻断航班更新
+      skyLast=Date.now();
       _live.flights = list;
       _live.byCs = {};             // v3.6.2：cs → 航班（供 _liveColor 取 adep/adest 判进/离场配色）
       for (var bi = 0; bi < list.length; bi++) _live.byCs[list[bi].cs] = list[bi];
@@ -11994,6 +12106,9 @@ function _bgApplyEntry(entry) {
   }
   var useImg = (_bgMode !== 'coast') && !!tex;
   entry.mesh.visible = useImg;
+  if(useImg && entry.mesh.userData.liveTone){
+    entry.mesh.material.color.setHex(skyDim && _bgMode==='amap'?0x6487ac:0xffffff);
+  }
   if (useImg && entry.mesh.material.map !== tex) {
     entry.mesh.material.map = tex;
     entry.mesh.material.needsUpdate = true;
@@ -12457,6 +12572,8 @@ function buildLiveScene() {
   var sun = new THREE.DirectionalLight(0xffffff, 0.9);
   sun.position.set(ground, ground * 1.5, ground * 0.6);
   scene.add(sun);
+  var rim = new THREE.DirectionalLight(0x97deff,.65);
+  rim.position.set(-ground,ground*.6,-ground);scene.add(rim);
 
   // 地面矩形外框 + 平面
   var frameGeo = new THREE.BufferGeometry().setFromPoints([
@@ -12708,42 +12825,66 @@ function _mergePlaneParts(parts) {
 
 function _liveModelAssets() {
   if (_liveModelGeo) return _liveModelGeo;
-  // 沿 z 轴的部件先旋转几何（Cylinder/Cone 默认沿 y），便于合并时统一处理
-  var fus = new THREE.CylinderGeometry(0.052, 0.070, 1.02, 12); fus.rotateX(Math.PI / 2);
-  var nos = new THREE.ConeGeometry(0.052, 0.30, 12);             nos.rotateX(-Math.PI / 2);
-  var tco = new THREE.ConeGeometry(0.070, 0.26, 12);             tco.rotateX(Math.PI / 2);
-  var eng = new THREE.CylinderGeometry(0.036, 0.036, 0.15, 10);  eng.rotateX(Math.PI / 2);
-  var G = {
-    wing: new THREE.BoxGeometry(0.50, 0.014, 0.155),
-    winglet: new THREE.BoxGeometry(0.014, 0.075, 0.11),
-    tailPlane: new THREE.BoxGeometry(0.19, 0.012, 0.085),
-    fin: new THREE.BoxGeometry(0.014, 0.16, 0.19),
-    glass: new THREE.SphereGeometry(0.040, 10, 8),
-    lamp: new THREE.SphereGeometry(0.012, 6, 5)
-  };
-  var parts = [
-    { geo: fus, b: 1.00 },
-    { geo: nos, z: -0.64, b: 1.18 },
-    { geo: tco, z: 0.62, b: 1.12 },
-    { geo: G.wing, x:  0.29, z: 0.015, ry: -0.30, b: 0.94 },
-    { geo: G.wing, x: -0.29, z: 0.015, ry:  0.30, b: 0.94 },
-    { geo: G.winglet, x:  0.535, y: 0.042, z: 0.090, rz: -0.18, b: 1.22 },
-    { geo: G.winglet, x: -0.535, y: 0.042, z: 0.090, rz:  0.18, b: 1.22 },
-    { geo: eng, x:  0.19, y: -0.055, z: -0.02, b: 0.72 },
-    { geo: eng, x: -0.19, y: -0.055, z: -0.02, b: 0.72 },
-    { geo: G.tailPlane, x:  0.115, y: 0.010, z: 0.44, ry: -0.22, b: 0.94 },
-    { geo: G.tailPlane, x: -0.115, y: 0.010, z: 0.44, ry:  0.22, b: 0.94 },
-    { geo: G.fin, y: 0.095, z: 0.45, rx: 0.22, b: 1.22 },
-    { geo: G.glass, y: 0.032, z: -0.42, sy: 0.55, sz: 1.5, b: 0.30 },
-    { geo: G.lamp, x: -0.535, z: 0.015, b: 1.75 },   // 左红右绿：合并后随航班色高亮
-    { geo: G.lamp, x:  0.535, z: 0.015, b: 1.75 },
-    { geo: G.lamp, y: 0.175, z: 0.52, b: 1.75 }      // v3.7.3 机头引领针已移除（机头前不再有线）
-  ];
-  var merged = _mergePlaneParts(parts);
-  for (var key in G) if (G.hasOwnProperty(key)) G[key].dispose();
-  [fus, nos, tco, eng].forEach(function(g) { g.dispose(); });
-  _liveModelGeo = merged;
-  return merged;
+  // 机身与翼面在初始化时合并，每架飞机只绘制一个网格。
+  var parts = [];
+  function add(geo, b, x, y, z) {
+    parts.push({geo:geo, b:b, x:x||0, y:y||0, z:z||0});
+    return geo;
+  }
+  function shell(profile, segments) {
+    var points = profile.map(function(p){return new THREE.Vector2(p[1], p[0]);});
+    return new THREE.LatheGeometry(points, segments).rotateX(Math.PI/2);
+  }
+  // Radius stations from radome to tail cone. Nose along local -Z.
+  add(shell([[-.785,0],[-.777,.021],[-.754,.042],[-.716,.058],[-.65,.073],
+    [-.56,.079],[.37,.079],[.48,.071],[.6,.049],[.72,.022],[.776,.008],[.78,0]],16),1);
+  var glass=add(new THREE.SphereGeometry(.065,12,8),.12,0,.026,-.667);
+  glass.scale(.99,.62,1.06);
+  // Sweep a closed airfoil through successive span stations, including the tip bend.
+  function foil(rows, side, vertical, brightness) {
+    var v=[], indices=[];
+    rows.forEach(function(r,i){
+      [[0,0],[.29,1],[1,0],[.29,-.6]].forEach(function(p){
+        var a=r[0]*side, b=r[1]+r[4]*p[1], z=r[2]+r[3]*p[0];
+        v.push(vertical?b:a, vertical?a:b, z);
+      });
+      if (!i) return;
+      for(var j=0;j<4;j++){
+        var p=4*(i-1)+j,q=4*(i-1)+(j+1)%4;
+        indices.push(p,q,p+4,q,q+4,p+4);
+      }
+    });
+    var end=v.length/3-4;
+    indices.push(end,end+1,end+2,end,end+2,end+3);
+    if((side<0)!==vertical) indices.reverse();
+    var geo=new THREE.BufferGeometry();
+    geo.setAttribute('position',new THREE.Float32BufferAttribute(v,3));
+    geo.setIndex(indices); geo.computeVertexNormals(); add(geo,brightness);
+  }
+  [-1,1].forEach(function(side){
+    foil([[.04,-.029,-.235,.40,.027],[.25,-.012,-.093,.24,.018],
+          [.64,.034,.141,.084,.008],[.695,.054,.176,.065,.006],
+          [.716,.132,.225,.035,.003]],side,false,.88);
+    foil([[.025,.019,.435,.21,.014],[.277,.052,.626,.065,.005]],side,false,.98);
+    var x=side*.233;
+    add(new THREE.BoxGeometry(.022,.075,.13),.66,x,-.049,-.086);
+    add(shell([[-.116,.046],[-.113,.054],[-.09,.059],[-.025,.058],
+      [.06,.05],[.084,.043],[.084,0]],12),1.12,x,-.091,-.135);
+    add(shell([[-.11,0],[-.11,.047]],12),.08,x,-.091,-.135);
+    add(shell([[-.127,0],[-.11,.014]],8),1.3,x,-.091,-.135);
+    add(shell([[.08,.038],[.126,.027],[.126,0]],10),.36,x,-.091,-.135);
+    add(new THREE.SphereGeometry(.012,6,4),1.8,side*.716,.133,.233);
+    for(var i=0;i<23;i++){
+      var z=-.532+i*.039;
+      if(i===8 || i===9) continue;
+      add(new THREE.BoxGeometry(.006,.013,.017),.26,.077*side,.012,z);
+    }
+  });
+  foil([[.045,0,.332,.366,.017],[.105,0,.436,.267,.014],
+        [.304,0,.635,.124,.006]],1,true,1.18);
+  _liveModelGeo = _mergePlaneParts(parts);
+  parts.forEach(function(p){p.geo.dispose();});
+  return _liveModelGeo;
 }
 
 // v3.7.1 机身材质按配色缓存：调色板有限，上百架飞机共用十几个材质实例，
@@ -12755,7 +12896,7 @@ function _liveBodyMat(color) {
   if (!m) {
     m = _liveBodyMats[key] = new THREE.MeshStandardMaterial({
       color: new THREE.Color(color), vertexColors: true,
-      roughness: 0.42, metalness: 0.35,
+      roughness: 0.38, metalness: 0.23,
       emissive: new THREE.Color(color).multiplyScalar(0.10)
     });
   }
@@ -12880,10 +13021,13 @@ function _liveDrawLabel(g, cs, row2) {
   g.clearRect(0, 0, _LBL_W, _LBL_H);
   g.textAlign = 'left'; g.textBaseline = 'middle'; g.lineJoin = 'round';
   g.lineWidth = 2.5; g.strokeStyle = 'rgba(5,12,24,0.92)';
-  g.font = 'bold 17px sans-serif';
+  g.font = 'bold 18px Consolas, monospace';
+  g.fillStyle='rgba(2,17,32,.76)';
+  g.fillRect(0,4,Math.max(cs.length,row2.length)*11+15,55);
+  g.fillStyle='#60e4ff';g.fillRect(0,5,2,52);
   g.strokeText(cs, 4, 19); g.fillStyle = '#ffffff'; g.fillText(cs, 4, 19);
   g.font = 'bold 18px Consolas, "Courier New", monospace';
-  g.strokeText(row2, 4, 45); g.fillStyle = '#c9e2ff'; g.fillText(row2, 4, 45);
+  g.strokeText(row2, 4, 45); g.fillStyle = '#8eecff'; g.fillText(row2, 4, 45);
 }
 
 // 呼号标牌：屏幕尺寸恒定（sizeAttenuation=false）保证任意远近可读；锚点=左中，position 即文字起点。
@@ -12922,7 +13066,7 @@ function _liveLabel(cs, sc, f) {
   spr.renderOrder = 11;
   spr.frustumCulled = false;   // v3.7.9 修旋转时呼号闪烁：Sprite 包围球按世界尺度(0.16)算，
                                // 屏幕恒定尺寸渲染下旋转到边缘时整块被误剔除 → 标牌弹出/消失式闪烁
-  spr.scale.set(0.164, 0.0328, 1);                  // 5:1 画布；字号减半 → 屏幕字高减半
+  skyLabelScale(spr);
   spr.userData.sig = sig;
   spr.userData.cv = cv;
   sc.scene.add(spr);
@@ -13511,6 +13655,7 @@ function _addPrdGeoLayer(scene, ctx, renderer) {
           if (matFlat) matFlat.color.set(0x2f4a63);
         }
         var mesh = new THREE.Mesh(geo, mat);
+        mesh.userData.liveTone=true;
         mesh.position.set(cx, 0, cz);
         mesh.renderOrder = isFlat ? -10 : 2;      // 平面底图最先画；有 DEM 时位于侧壁之前
         mesh.userData.isPrdTerrain = true;
@@ -13627,14 +13772,16 @@ function applyLiveGL() {
     var plane = _livePlane(f.cs, sc, color);
     var lbl = _liveLabel(f.cs, sc, f);               // v3.7.5 第二行需要高度 / 升降 / CFL
     seen[f.cs] = 1;
+    plane.grp.scale.setScalar(sc.planeSize*.78);
     plane.grp.position.set(px, py, pz);
     plane.grp.visible = true;                    // v3.6.7 雷达从关到开时恢复显示
     // v3.7.18 航向 + 爬升梯度俯仰（动态，无固定角）+ 左/右转弯坡度
     var att = _liveAttitude(f.cs, f);
     plane.grp.rotation.set(att.pitch, -hdR, att.roll);   // 机头指向航向（北=-z，东=+x）
-    // 标牌置于右翼外侧：世界偏移随航向旋转，字号屏幕恒定；随模型缩小同步减半
-    var off = sc.planeSize * 0.50;
-    lbl.position.set(px + Math.cos(hdR) * off, py, pz + Math.sin(hdR) * off);
+    // 标牌沿相机右轴偏移，旋转后仍与飞机保持间距。
+    var off = sc.planeSize * 0.68;
+    var right=sc.camera.matrixWorld.elements;
+    lbl.position.set(px + right[0]*off, py + right[1]*off, pz + right[2]*off);
     lbl.visible = _liveLabelVisible(f.cs);   // v3.7.21 图层总开关为默认值，单航班左键显式态覆盖它
 
     // v3.3.1 会话轨迹 + 每分钟垂线（仅关联计划航班）
@@ -13861,13 +14008,19 @@ function buildLiveSW() {
 
 // 兼容模式着色：白色剪影 → source-in 填充航班色，按颜色缓存离屏画布
 function _liveTintImg(color) {
-  if (!_livePlaneImg || !_livePlaneImg.complete || !_livePlaneImg.naturalWidth) return null;
   if (_liveTintCache[color]) return _liveTintCache[color];
   var cv = document.createElement('canvas'); cv.width = cv.height = 128;
   var g = cv.getContext('2d');
-  g.drawImage(_livePlaneImg, 0, 0, 128, 128);
-  g.globalCompositeOperation = 'source-in';
-  g.fillStyle = color; g.fillRect(0, 0, 128, 128);
+  g.translate(64,64);
+  for(var side=-1;side<=1;side+=2){
+    g.save(); g.scale(side,1);
+    g.fillStyle=color;
+    g.beginPath(); g.moveTo(0,-63); g.quadraticCurveTo(7,-61,7,-46);
+    [[7,-17],[17,-11],[17,-20],[24,-20],[24,-7],[56,14],[59,22],
+     [23,12],[7,14],[5,38],[23,51],[23,56],[3,51],[0,63]].forEach(function(p){g.lineTo(p[0],p[1]);});
+    g.fill();g.fillStyle='rgba(2,16,31,.76)';g.fillRect(0,-53,5,4);
+    g.fillStyle='rgba(255,255,255,.55)';g.fillRect(0,-45,1.5,81);g.restore();
+  }
   _liveTintCache[color] = cv;
   return cv;
 }
@@ -14054,11 +14207,24 @@ function startLiveLoop() {
     try {                                        // v3.6.13 单帧渲染异常不再让画面静默冻结
     if (sc.mode === 'gl') {
       sc.controls.update();
+      if(sc.controls.getAzimuthalAngle()!==sc._dialAngle){
+        var axis=sc.camera.matrixWorld.elements;
+        var right=(sc.cameraRight||(sc.cameraRight=new THREE.Vector3())).set(axis[0],axis[1],axis[2]);
+        for(var key in _live.planes){
+          var label=_live.sprites[key], plane=_live.planes[key];
+          if(label && plane) label.position.copy(plane.grp.position).addScaledVector(right,sc.planeSize*.68);
+        }
+      }
       _adaptiveFrame(sc, dt);                  // v3.7.1 与回放视图同一套自适应策略
       _liveMeasureFrame(sc);                   // v3.7.13 机间测距线/标牌跟随两机
       sc.renderer.render(sc.scene, sc.camera);
     } else {
       drawLiveSW();
+    }
+    var dialAngle=sc.mode==='gl'?sc.controls.getAzimuthalAngle():-sc.view.yaw;
+    if(dialAngle!==sc._dialAngle){
+      _$('skyDial').style.transform='rotate('+dialAngle+'rad)';
+      sc._dialAngle=dialAngle;
     }
     } catch (eR) { _liveErrShow('渲染帧: ' + (eR && eR.message ? eR.message : eR)); }
   })(last);
@@ -14072,6 +14238,7 @@ function _onLiveResize() {
     sc.camera.aspect = box.clientWidth / box.clientHeight;
     sc.camera.updateProjectionMatrix();
     sc.renderer.setSize(box.clientWidth, box.clientHeight);
+    Object.keys(_live.sprites).forEach(function(k){skyLabelScale(_live.sprites[k]);});
   } else {
     sc.W = box.clientWidth || window.innerWidth; sc.H = box.clientHeight || window.innerHeight;
     sc.canvas.width = sc.W; sc.canvas.height = sc.H;

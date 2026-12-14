@@ -1,3 +1,5 @@
+import gzip
+import json
 import sqlite3
 import tempfile
 import unittest
@@ -9,6 +11,19 @@ from scripts import deploy
 
 
 class Deployment(unittest.TestCase):
+    def test_snapshot_policy(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(deploy, "HERE", Path(tmp)):
+            path = Path(tmp) / "manifest.json"
+            manifest = {"files": {"aftn_web/templates/index.html": {}}}
+            path.write_text(json.dumps(manifest))
+            self.assertTrue(deploy.needs_snapshot())
+            manifest["database_backup"] = False
+            path.write_text(json.dumps(manifest))
+            self.assertFalse(deploy.needs_snapshot())
+            manifest["files"]["aftn_web/database.py"] = {}
+            path.write_text(json.dumps(manifest))
+            self.assertTrue(deploy.needs_snapshot())
+
     def test_backup(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = Path(tmp)
@@ -18,8 +33,11 @@ class Deployment(unittest.TestCase):
             db.execute("CREATE TABLE example AS SELECT 7 AS value")
             db.close()
             with patch.multiple(deploy, APP=app, CONFIG=config, SAFE=app / "backups"):
-                deploy.backup()
-            copy = next((app / "backups").glob("*/aftn.db"))
+                for _ in range(4):
+                    deploy.backup()
+                self.assertEqual(len(deploy.list_archives()), 3)
+            copy = app / "restore.db"
+            copy.write_bytes(gzip.decompress(next((app / "backups").glob("*/aftn.db.gz")).read_bytes()))
             db = sqlite3.connect(str(copy))
             self.assertEqual(db.execute("SELECT value FROM example").fetchone(), (7,))
             db.close()
@@ -36,7 +54,7 @@ class Deployment(unittest.TestCase):
             runner = Mock(side_effect=[None, RuntimeError("test failure")])
             installer = Mock(side_effect=install)
             start = Mock()
-            with patch.multiple(deploy, APP=app, verify=lambda: "v1", install=installer,
+            with patch.multiple(deploy, APP=app, show_space=Mock(), needs_snapshot=lambda: True, verify=lambda: "v1", install=installer,
                                 run=runner, page=Mock(), process=Mock(side_effect=[123, None]),
                                 stop=Mock(), start=start, backup=Mock()), patch("builtins.input", return_value="YES"):
                 with self.assertRaisesRegex(RuntimeError, "test failure"):
@@ -46,7 +64,7 @@ class Deployment(unittest.TestCase):
 
     def test_cancel(self):
         backup = Mock()
-        with patch.multiple(deploy, verify=lambda: "test", install=Mock(), run=Mock(),
+        with patch.multiple(deploy, show_space=Mock(), needs_snapshot=lambda: True, verify=lambda: "test", install=Mock(), run=Mock(),
                             page=Mock(), process=lambda: 123, backup=backup), patch("builtins.input", return_value=""):
             deploy.deploy("apply")
         backup.assert_not_called()
