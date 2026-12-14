@@ -142,12 +142,19 @@ class AsrReceiver:
         if not sock:
             return
 
-        poller = _select.poll()
-        poller.register(sock, _select.POLLIN)
+        # Windows 的 select 无 poll()，用 select.select() 等价替代；Linux 行为不变
+        if hasattr(_select, "poll"):
+            poller = _select.poll()
+            poller.register(sock, _select.POLLIN)
+        else:
+            poller = None
 
         while self._running:
             try:
-                events = poller.poll(500)
+                if poller is not None:
+                    events = poller.poll(500)
+                else:
+                    events = _select.select([sock], [], [], 0.5)[0]
             except Exception:
                 if self._running:
                     logger.exception("ASR select error")

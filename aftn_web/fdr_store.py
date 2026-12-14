@@ -238,8 +238,11 @@ class FDRStore:
     _INTERESTED_TERMINALS: set[str] = set()
 
     @classmethod
-    def load_sector_map(cls, path: str | Path = "/home/share/atc_datahub/config/SectorInfo.txt") -> None:
-        """从 SectorInfo.txt 加载扇区映射"""
+    def load_sector_map(cls, path: str | Path | None = None) -> None:
+        """从 SectorInfo.txt 加载扇区映射（path 缺省取 config 目录下的 SectorInfo.txt）"""
+        if path is None:
+            from . import paths
+            path = paths.config_dir() / "SectorInfo.txt"
         cls._SECTOR_MAP.clear()
         cls._SECTOR_BY_CODE.clear()
         cls._INTERESTED_TERMINALS.clear()
@@ -271,7 +274,8 @@ class FDRStore:
     @classmethod
     def load_trans_pt_files(cls) -> None:
         """加载进/出港移交点坐标文件（TransPt_inbound.txt / TransPt_outbound.txt）"""
-        base = Path("/home/share/atc_datahub/config")
+        from . import paths
+        base = paths.config_dir()
         files = {
             "inbound": base / "TransPt_inbound.txt",
             "outbound": base / "TransPt_outbound.txt",

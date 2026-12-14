@@ -24,6 +24,10 @@ from typing import Optional
 
 logger = logging.getLogger("aftn_web.voice")
 
+# Windows 无 socket.MSG_DONTWAIT；此时接收 socket 设为非阻塞（见 _receive_loop），
+# flags=0 与 MSG_DONTWAIT 等价。Linux 仍使用原常量，行为不变。
+_RECV_FLAGS = getattr(socket, "MSG_DONTWAIT", 0)
+
 # ADPCM 常量
 T_STEP = [
     7, 8, 9, 10, 11, 12, 13, 14,
@@ -754,17 +758,26 @@ class VoiceReceiver:
         if not sock:
             return
 
-        # 轮询器，用于监控 socket 是否可读
+        # 轮询器，用于监控 socket 是否可读。
+        # Windows 的 select 无 poll()、socket 无 MSG_DONTWAIT，
+        # 改用 select.select() + 非阻塞 socket 等价实现；Linux 分支保持原样。
         import select as _select
-        poller = _select.poll()
-        poller.register(sock, _select.POLLIN)
+        if hasattr(_select, "poll"):
+            poller = _select.poll()
+            poller.register(sock, _select.POLLIN)
+        else:
+            poller = None
+            sock.setblocking(False)
 
         self._loop_iteration = 0
         self._last_drain_warning = 0.0
 
         while self._running:
             try:
-                events = poller.poll(500)  # 500ms timeout
+                if poller is not None:
+                    events = poller.poll(500)  # 500ms timeout
+                else:
+                    events = _select.select([sock], [], [], 0.5)[0]
             except Exception:
                 if self._running:
                     logger.exception("voice select error")
@@ -783,7 +796,7 @@ class VoiceReceiver:
             drained = 0
             while self._running:
                 try:
-                    data, addr = sock.recvfrom(10240, socket.MSG_DONTWAIT)
+                    data, addr = sock.recvfrom(10240, _RECV_FLAGS)
                 except BlockingIOError:
                     break  # 无更多数据
                 except socket.timeout:
@@ -903,7 +916,7 @@ class VoiceReceiver:
             drained = 0
             for _ in range(200):
                 try:
-                    data, _ = sock.recvfrom(10240, socket.MSG_DONTWAIT)
+                    data, _ = sock.recvfrom(10240, _RECV_FLAGS)
                 except (BlockingIOError, socket.timeout):
                     break
                 except Exception:

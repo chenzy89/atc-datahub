@@ -3,8 +3,8 @@
 监听组播 228.28.28.28:8107，接收 ASTERIX CAT062 格式雷达数据报文，
 解析航班呼号、使用跑道、飞行程序，并更新到飞行计划表。
 
-CAT062 解析逻辑委托给参考项目中已验证的解析器:
-  /home/share/ATC_Display/atc_display/cat062.py
+CAT062 解析逻辑委托给本项目内置的解析器 aftn_web/cat062.py
+（复制自 ATC_Display 项目，随本项目统一管理）。
 """
 
 from __future__ import annotations
@@ -18,15 +18,13 @@ from typing import Any, Callable, Optional
 
 logger = logging.getLogger("aftn_web.radar")
 
-# 引用已验证的 CAT062 解析器
+# 内置 CAT062 解析器（aftn_web/cat062.py）
 try:
-    import sys as _sys
-    _sys.path.insert(0, "/home/share/ATC_Display")
-    from atc_display.cat062 import Cat062Parser as _RefParser
+    from .cat062 import Cat062Parser as _RefParser
     _ref_parser = _RefParser()
 except ImportError:
     _ref_parser = None
-    logger.warning("无法导入参考CAT062解析器，雷达功能不可用")
+    logger.warning("无法导入内置CAT062解析器，雷达功能不可用")
 
 
 def parse_datagram(payload: bytes) -> list[dict[str, Any]]:

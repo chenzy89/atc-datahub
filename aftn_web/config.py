@@ -100,6 +100,9 @@ class AppConfig:
 def load_config(config_path: str | Path) -> AppConfig:
     path = Path(config_path).expanduser().resolve()
     raw = json.loads(path.read_text(encoding="utf-8"))
+    # 注入 paths 配置节，供 aftn_web.paths 统一解析跨平台路径
+    from . import paths as _paths
+    _paths.configure(raw.get("paths"))
     return _build_config(raw, path)
 
 

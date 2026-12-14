@@ -23,9 +23,16 @@ from typing import Any, List, Optional, Tuple
 
 logger = logging.getLogger("aftn_web.ai_draw")
 
-_BASE_DIR = Path("/home/share/atc_datahub")
-CONFIG_PATH = _BASE_DIR / "config" / "ai_config.json"
-OVERLAY_DIR = _BASE_DIR / "data" / "user_overlays"
+
+def _config_path() -> Path:
+    """ai_config.json 路径（惰性解析，支持跨平台部署）"""
+    from . import paths
+    return paths.config_dir() / "ai_config.json"
+
+
+def _overlay_dir() -> Path:
+    from . import paths
+    return paths.data_dir() / "user_overlays"
 
 _DEFAULT_CONFIG = {
     "api_base": "",
@@ -65,6 +72,8 @@ MAX_FILE_BYTES = 512 * 1024          # 上传文件上限 512KB
 MAX_SHAPES = 50                      # 单次作图图形数上限
 MAX_POINTS_PER_SHAPE = 5000          # 单图形顶点数上限
 LLM_TIMEOUT = 120                    # LLM 调用超时（秒）
+FIX_MATCH_BUDGET = 120               # 单轮定位点匹配次数上限（防误报循环）
+FIX_MAX_CANDIDATES = 12              # 注入给 AI 的 Fix 候选条数上限
 
 VALID_TYPES = ("polygon", "polyline", "point", "text")
 
@@ -78,8 +87,8 @@ class AIDrawError(Exception):
 def load_config() -> dict:
     cfg = dict(_DEFAULT_CONFIG)
     try:
-        if CONFIG_PATH.exists():
-            data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        if _config_path().exists():
+            data = json.loads(_config_path().read_text(encoding="utf-8"))
             for k in _DEFAULT_CONFIG:
                 if k in data and data[k] is not None:
                     cfg[k] = str(data[k]).strip()
@@ -89,13 +98,13 @@ def load_config() -> dict:
 
 
 def save_config(cfg: dict) -> None:
-    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    _config_path().parent.mkdir(parents=True, exist_ok=True)
     data = {k: str(cfg.get(k, "") or "").strip() for k in _DEFAULT_CONFIG}
-    CONFIG_PATH.write_text(
+    _config_path().write_text(
         json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
     )
     try:
-        CONFIG_PATH.chmod(0o600)  # 含密钥，仅属主可读
+        _config_path().chmod(0o600)  # 含密钥，仅属主可读
     except OSError:
         pass
 
@@ -200,6 +209,113 @@ def call_llm(cfg: dict, system: str, user: str,
     raise AIDrawError("AI 调用失败: %s" % last_err)
 
 
+# ── 定位点（FIX）数据源 ──────────────────────────────────────
+# 定位点表 map/Fix.txt：TAB 分隔「名称\t纬度DMS\t经度DMS」（如 A01L 23,08,43N 113,14,27E），
+# 与雷达地图 3D 视图航路点标注同源（见 index.html v3.6.1）。智能作图时按名称解析定位点坐标，
+# 供 AI 直接使用，避免模型凭记忆编造坐标。
+
+_FIX_TABLE_CACHE: dict = {"mtime": None, "names": None, "count": 0}
+
+
+def _fix_file() -> Path:
+    from . import paths
+    return paths.map_dir() / "Fix.txt"
+
+
+def _load_fix_table() -> dict:
+    """加载并缓存 Fix.txt → {名称(大写): (lon, lat)}。文件变更（mtime）时自动重载。"""
+    path = _fix_file()
+    try:
+        mtime = path.stat().st_mtime
+    except OSError:
+        _FIX_TABLE_CACHE["names"] = {}
+        _FIX_TABLE_CACHE["mtime"] = None
+        _FIX_TABLE_CACHE["count"] = 0
+        return {"names": {}, "count": 0}
+    if _FIX_TABLE_CACHE["names"] is not None and _FIX_TABLE_CACHE["mtime"] == mtime:
+        return _FIX_TABLE_CACHE
+    names: dict = {}
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for line in text.splitlines():
+            parts = line.strip().split("\t")
+            if len(parts) < 3:
+                parts = line.split()
+            if len(parts) < 3:
+                continue
+            name = parts[0].strip().upper()
+            if not name:
+                continue
+            try:
+                lat = _dms_to_deg(*_split_dms(parts[1]))
+                lon = _dms_to_deg(*_split_dms(parts[2]))
+            except (ValueError, IndexError):
+                continue
+            if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+                continue
+            names[name] = (round(lon, 6), round(lat, 6))
+    except OSError as exc:
+        logger.warning("ai_draw: 读取 Fix.txt 失败: %s", exc)
+        names = {}
+    _FIX_TABLE_CACHE.update(mtime=mtime, names=names, count=len(names))
+    return _FIX_TABLE_CACHE
+
+
+def _split_dms(token: str) -> Tuple[str, str, str, str]:
+    """'23,08,51N' / '113,13,14E' → (度, 分, 秒, 半球)；秒缺省为 '0'。"""
+    m = re.match(r"^\s*(\d+)\s*,\s*(\d+)\s*,\s*([\d.]+)?\s*([NSEWnsew])\s*$", token or "")
+    if not m:
+        raise ValueError("非法 DMS: %r" % (token,))
+    return m.group(1), m.group(2), (m.group(3) or "0"), m.group(4)
+
+
+def _extract_fix_names(text: str) -> List[str]:
+    """从要求/文件文本中找出可能是定位点名称的 token（去重、保持出现顺序）。
+
+    定位点名为字母/数字/连字符组合（如 A01L、VYK、GP210、FIX-1），长度 2~12。
+    过滤常见英文单词，减少误报；纯数字 token 不算（避免把数量当点名）。
+    """
+    _STOP = {"OK", "JSON", "AI", "TXT", "MAP", "KML", "CSV", "WGS84", "UTC",
+             "N", "S", "E", "W", "NS", "EW", "DMS", "POINT", "LINE", "POLY"}
+    out: List[str] = []
+    seen = set()
+    for m in re.finditer(r"[A-Za-z][A-Za-z0-9\-]{1,11}", text or ""):
+        tok = m.group(0).upper().strip("-")
+        if len(tok) < 2 or tok in _STOP or tok in seen:
+            continue
+        if re.fullmatch(r"[A-Z0-9]+", tok):
+            seen.add(tok)
+            out.append(tok)
+    return out
+
+
+def resolve_fix_coords(texts: List[str]) -> Tuple[List[str], List[str]]:
+    """从若干文本（作图要求 + 文件内容）中提取定位点名称并查 Fix.txt。
+
+    返回 (命中的名称列表, 未命中的名称列表)。
+    """
+    table = _load_fix_table()["names"]
+    if not table:
+        return [], []
+    hit: List[str] = []
+    miss: List[str] = []
+    seen = set()
+    for t in texts:
+        for tok in _extract_fix_names(t):
+            if tok in seen:
+                continue
+            seen.add(tok)
+            (hit if tok in table else miss).append(tok)
+    return hit, miss
+
+
+def _fix_candidates_text(hit_names: List[str], max_items: int = FIX_MAX_CANDIDATES) -> str:
+    """把命中的定位点渲染为「名称 经度,纬度」参考清单（十进制度，供 AI 直接使用）。"""
+    table = _load_fix_table()["names"]
+    lines = ["%s\t%.6f,%.6f" % (n, *table[n]) for n in hit_names[:max_items]]
+    return "\n".join(lines)
+
+
 # ── AI 作图 ──────────────────────────────────────────────────
 
 _SYSTEM_PROMPT = """你是空管雷达地图作图助手。用户会上传一个包含坐标点的文件和一段作图要求。
@@ -224,16 +340,38 @@ _SYSTEM_PROMPT = """你是空管雷达地图作图助手。用户会上传一个
 4. 用户要求"连接为多边形/围成区域"用 polygon；"连线/航路"用 polyline；顶点带名称时给 point。
 5. 文件中若有多组点（如多个空域），拆成多个 shapes，每组给 label。
 6. 坐标明显超出中国 region（纬度 0~60，经度 70~150）时检查是否经纬度颠倒，能修正则修正。
-7. 不要编造文件中不存在的坐标点。"""
+7. 不要编造文件中不存在的坐标点。
+8. 若要求或文件中提及定位点名称，且系统提供了「定位点坐标参考」清单，这些点必须优先使用清单中的坐标；清单未覆盖的点位，才使用文件中给出的坐标或按合理地理常识处理，并在 note 字段说明。"""
 
 
 def ai_generate_shapes(cfg: dict, file_text: str, prompt: str) -> Tuple[List[dict], Optional[str]]:
     """调用 LLM 解析文件并生成图形。返回 (shapes, ai_name)。失败抛 AIDrawError。"""
-    content = call_llm(
-        cfg,
-        _SYSTEM_PROMPT,
-        "【作图要求】\n%s\n\n【文件内容】\n%s" % (prompt or "把文件中的点连接为多边形", file_text[:MAX_FILE_BYTES]),
-    )
+    shapes, ai_name, _note = _ai_generate_shapes_impl(cfg, file_text, prompt)
+    return shapes, ai_name
+
+
+def ai_generate_shapes_with_fix(cfg: dict, file_text: str, prompt: str) -> Tuple[List[dict], Optional[str], List[str], List[str]]:
+    """带定位点解析的 AI 作图。返回 (shapes, ai_name, 命中定位点, 未命中定位点)。
+
+    流程：从要求+文件提取定位点名称 → 查 map/Fix.txt → 命中项作为「定位点坐标参考」
+    注入 LLM 上下文 → 正常作图。未命中不阻断（AI 仍按文件坐标处理）。
+    """
+    hit, miss = resolve_fix_coords([prompt or "", file_text or ""])
+    shapes, ai_name, _note = _ai_generate_shapes_impl(cfg, file_text, prompt, hit_names=hit)
+    return shapes, ai_name, hit, miss
+
+
+def _ai_generate_shapes_impl(cfg: dict, file_text: str, prompt: str,
+                             hit_names: Optional[List[str]] = None,
+                             ) -> Tuple[List[dict], Optional[str], str]:
+    """AI 作图核心实现。hit_names 非空时注入「定位点坐标参考」清单。
+    返回 (shapes, ai_name, note)。失败抛 AIDrawError。"""
+    user = "【作图要求】\n%s\n\n【文件内容】\n%s" % (
+        prompt or "把文件中的点连接为多边形", file_text[:MAX_FILE_BYTES])
+    if hit_names:
+        user += ("\n\n【定位点坐标参考】（来自 map/Fix.txt 定位点表，作图涉及这些点位时"
+                 "必须使用以下坐标，不得凭记忆编造）\n%s" % _fix_candidates_text(hit_names))
+    content = call_llm(cfg, _SYSTEM_PROMPT, user)
     # 容忍模型输出 ```json ... ``` 包裹
     m = re.search(r"\{.*\}", content, re.S)
     if not m:
@@ -242,11 +380,14 @@ def ai_generate_shapes(cfg: dict, file_text: str, prompt: str) -> Tuple[List[dic
         data = json.loads(m.group(0))
     except ValueError as exc:
         raise AIDrawError("AI 返回 JSON 解析失败: %s" % exc)
+    note = str(data.get("note") or "").strip()
+    if note:
+        logger.info("ai_draw: AI note: %s", note[:200])
     shapes = _sanitize_shapes(data.get("shapes") or [])
     if not shapes:
         raise AIDrawError("AI 未解析出有效图形（请检查文件坐标格式）")
     name = data.get("name")
-    return shapes, (str(name).strip() if name else None)
+    return shapes, (str(name).strip() if name else None), note
 
 
 def _sanitize_shapes(raw: Any) -> List[dict]:
@@ -456,18 +597,18 @@ def default_overlay_name() -> str:
 
 def save_overlay(name: str, map_text: str) -> str:
     """保存覆盖层，返回最终名称。同名覆盖。"""
-    OVERLAY_DIR.mkdir(parents=True, exist_ok=True)
+    _overlay_dir().mkdir(parents=True, exist_ok=True)
     final = safe_overlay_name(name) or default_overlay_name()
-    path = OVERLAY_DIR / (final + ".map")
+    path = _overlay_dir() / (final + ".map")
     path.write_text(map_text, encoding="utf-8")
     return final
 
 
 def list_overlays() -> List[dict]:
-    if not OVERLAY_DIR.exists():
+    if not _overlay_dir().exists():
         return []
     out = []
-    for p in sorted(OVERLAY_DIR.glob("*.map")):
+    for p in sorted(_overlay_dir().glob("*.map")):
         try:
             out.append({
                 "name": p.stem,
@@ -480,7 +621,7 @@ def list_overlays() -> List[dict]:
 
 def read_overlay(name: str) -> Optional[str]:
     final = safe_overlay_name(name)
-    path = OVERLAY_DIR / (final + ".map")
+    path = _overlay_dir() / (final + ".map")
     if not final or not path.exists():
         return None
     return path.read_text(encoding="utf-8")
@@ -488,7 +629,7 @@ def read_overlay(name: str) -> Optional[str]:
 
 def delete_overlay(name: str) -> bool:
     final = safe_overlay_name(name)
-    path = OVERLAY_DIR / (final + ".map")
+    path = _overlay_dir() / (final + ".map")
     if final and path.exists():
         path.unlink()
         return True
@@ -498,12 +639,18 @@ def delete_overlay(name: str) -> bool:
 # ── 作图入口 ────────────────────────────────────────────────
 
 def draw(cfg: dict, file_text: str, prompt: str, name: str) -> dict:
-    """执行一次作图。返回 {name, shapes, engine, note}。"""
+    """执行一次作图。返回 {name, shape_count, engine, note, map_text, fixes}。"""
     engine, note, ai_name = "ai", "", None
     shapes: List[dict] = []
+    fix_hit: List[str] = []
+    fix_miss: List[str] = []
     if api_ready(cfg):
         try:
-            shapes, ai_name = ai_generate_shapes(cfg, file_text, prompt)
+            shapes, ai_name, fix_hit, fix_miss = ai_generate_shapes_with_fix(cfg, file_text, prompt)
+            if fix_hit:
+                note = "已按 map/Fix.txt 解析定位点: %s" % ", ".join(fix_hit[:12])
+                if fix_miss:
+                    note += "（未匹配: %s）" % ", ".join(fix_miss[:8])
         except AIDrawError as exc:
             logger.warning("ai_draw: AI 作图失败，使用内置解析器: %s", exc)
             note = "AI 调用失败已回退内置解析: %s" % exc
@@ -523,4 +670,5 @@ def draw(cfg: dict, file_text: str, prompt: str, name: str) -> dict:
     map_text = shapes_to_map_text(shapes, final_name)
     saved = save_overlay(final_name, map_text)
     return {"name": saved, "shape_count": len(shapes), "engine": engine,
-            "note": note, "map_text": map_text}
+            "note": note, "map_text": map_text,
+            "fix_hit": fix_hit, "fix_miss": fix_miss}

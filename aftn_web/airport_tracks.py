@@ -29,9 +29,21 @@ from typing import Any
 
 logger = logging.getLogger("aftn_web.airport_tracks")
 
-AIRSPACE_FILE = Path("/home/share/atc_datahub/config/airport_airspace.json")
-HISTORY_DIR = Path("/home/share/atc_datahub/data/radar_history")
-CACHE_DIR = Path("/home/share/atc_datahub/data/airport_tracks")
+
+def _airspace_file() -> Path:
+    """机场空域配置文件（惰性解析，支持跨平台部署）"""
+    from . import paths
+    return paths.config_dir() / "airport_airspace.json"
+
+
+def _history_dir() -> Path:
+    from . import paths
+    return paths.data_dir() / "radar_history"
+
+
+def _cache_dir() -> Path:
+    from . import paths
+    return paths.data_dir() / "airport_tracks"
 
 _AIRSPACE_DEFAULTS = {
     "ZGGG": {
@@ -91,7 +103,7 @@ def load_airspace() -> dict[str, dict]:
     airports: dict[str, dict] = {}
     store_cap = float(_STORE_MAX_ALT_DEFAULT)
     try:
-        raw = json.loads(AIRSPACE_FILE.read_text(encoding="utf-8"))
+        raw = json.loads(_airspace_file().read_text(encoding="utf-8"))
         try:
             store_cap = float(raw.get("store_max_alt_m", _STORE_MAX_ALT_DEFAULT))
             if store_cap <= 0:
@@ -116,7 +128,7 @@ def load_airspace() -> dict[str, dict]:
             except (KeyError, TypeError, ValueError):
                 logger.warning("机场空域配置 %s 格式有误，已跳过", code)
     except FileNotFoundError:
-        logger.warning("未找到 %s，使用内置机场空域配置", AIRSPACE_FILE)
+        logger.warning("未找到 %s，使用内置机场空域配置", _airspace_file())
     except Exception:
         logger.exception("读取机场空域配置失败，使用内置配置")
     if not airports:
@@ -132,11 +144,11 @@ def store_max_alt(airports: dict[str, dict]) -> float:
 
 
 def _history_path(date_str: str) -> Path:
-    return HISTORY_DIR / f"radar_{date_str.replace('-', '')}.jsonl.gz"
+    return _history_dir() / f"radar_{date_str.replace('-', '')}.jsonl.gz"
 
 
 def _cache_path(date_str: str) -> Path:
-    return CACHE_DIR / f"{date_str}.json.gz"
+    return _cache_dir() / f"{date_str}.json.gz"
 
 
 def _ts_seconds(ts: str) -> float:
@@ -469,7 +481,7 @@ def _load_payload(date_str: str, airports: dict[str, dict]) -> dict[str, Any]:
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     ttl = _TODAY_TTL if date_str == today else None
     try:
-        cfg_mtime = AIRSPACE_FILE.stat().st_mtime
+        cfg_mtime = _airspace_file().stat().st_mtime
     except OSError:
         cfg_mtime = 0.0
 
@@ -508,7 +520,7 @@ def _load_payload(date_str: str, airports: dict[str, dict]) -> dict[str, Any]:
                 _mem_cache.pop(k, None)
 
         try:
-            CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            _cache_dir().mkdir(parents=True, exist_ok=True)
             tmp = cpath.with_suffix(".tmp")
             with gzip.open(str(tmp), "wt", encoding="utf-8") as f:
                 json.dump(payload, f, ensure_ascii=False, separators=(",", ":"))

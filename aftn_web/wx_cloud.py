@@ -1,6 +1,6 @@
 """气象云图云量处理模块
 
-从 /mnt/WXMap/<MMDD>/ 读取 PNG 气象云图，
+从云图共享盘 <MMDD>/ 读取 PNG 气象云图（Linux: /mnt/WXMap/，Windows: X:\），
 裁剪指定像素区域(X:550~780, Y:280~380)，
 记录裁剪后文件大小(KB)作为云量指标，
 按小时聚合计算平均云量，存入数据库。
@@ -49,7 +49,11 @@ from PIL import Image
 
 logger = logging.getLogger("aftn_web.wx_cloud")
 
-WXMAP_DIR = Path("/mnt/WXMap")
+# 云图共享盘挂载点：Linux 为 /mnt/WXMap，Windows 映射为 X:\ 盘。
+# 可用环境变量 ATC_WXMAP_DIR 覆盖，便于不同机器部署。
+WXMAP_DIR = Path(
+    os.environ.get("ATC_WXMAP_DIR") or ("X:/" if os.name == "nt" else "/mnt/WXMap")
+)
 
 # 补全缓存：{(year, month): 上次补全时间戳}，短时间内不重复补全
 _BACKFILL_CACHE: dict[tuple[int, int], float] = {}

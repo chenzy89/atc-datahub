@@ -53,14 +53,15 @@ DEFAULT_AFFINE: dict[str, float] = {
 # ── 目录与配准 ────────────────────────────────────────────────
 
 def resolve_cloud_dir(config_file: Path | None = None, configured: str | None = None) -> Path:
-    """解析云图根目录：显式配置 > 配置文件同级的 cloud_map > 部署默认路径"""
+    """解析云图根目录：显式配置 > 配置文件同级的 cloud_map > paths 解析目录"""
+    from . import paths
     candidates: list[Path] = []
     if configured:
         p = Path(configured)
         candidates.append(p if p.is_absolute() else ((config_file.parent / p) if config_file else p))
     if config_file:
         candidates.append(config_file.parent / "cloud_map")
-    candidates.append(Path("/home/share/atc_datahub/cloud_map"))
+    candidates.append(paths.cloud_map_dir())
     for p in candidates:
         try:
             if p.is_dir():

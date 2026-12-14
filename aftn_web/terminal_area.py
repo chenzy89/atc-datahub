@@ -19,7 +19,12 @@ from typing import Any, Optional
 logger = logging.getLogger("aftn_web.terminal")
 
 _TERMINAL_CACHE: Optional[dict[str, Any]] = None
-_FDRG_PATH = Path("/home/share/atc_datahub/config/FDRG.json")
+
+
+def _fdr_path() -> Path:
+    """FDRG.json 路径（惰性解析，支持跨平台部署）"""
+    from . import paths
+    return paths.config_dir() / "FDRG.json"
 
 
 def _point_in_polygon(lat: float, lon: float, vertices: list[list[float]]) -> bool:
@@ -46,7 +51,7 @@ def load_terminal_config() -> dict[str, Any]:
     if _TERMINAL_CACHE is not None:
         return _TERMINAL_CACHE
     try:
-        raw = json.loads(_FDRG_PATH.read_text(encoding="utf-8"))
+        raw = json.loads(_fdr_path().read_text(encoding="utf-8"))
         _TERMINAL_CACHE = {
             "name": raw.get("name", ""),
             "ceiling_m": float(raw.get("ceiling_m", 4800)),

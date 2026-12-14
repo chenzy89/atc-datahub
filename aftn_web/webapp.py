@@ -18,6 +18,7 @@ from .config import AppConfig
 from .database import Database
 from .fdr_store import FDRStore
 from .models import FlightPlan
+from . import paths
 
 logger = logging.getLogger("aftn_web.webapp")
 
@@ -25,6 +26,43 @@ logger = logging.getLogger("aftn_web.webapp")
 from .radar_history import RadarHistoryStore
 from .asr_receiver import AsrReceiver
 from .voice_receiver import VoiceReceiver, SECTOR_CHANNELS, SECTOR_ALL_CHANNELS, SECTOR_MERGE_RULES
+
+
+# v3.6.9 3D 雷达视图数据筛选区域的默认值（config/trail3d.json 的 "area" 覆盖）
+_TRAIL3D_AREA_DEFAULT = {
+    "lat_min": 21.5, "lat_max": 23.5,
+    "lon_min": 112.0, "lon_max": 115.0,
+    "alt_min_m": 30.0, "alt_max_m": 6000.0,
+}
+
+
+def _trail3d_area(raw) -> dict:
+    """解析 config/trail3d.json 的 area 块；缺失/非法回落到默认值（经纬度单位为度，高度为米）"""
+    area = dict(_TRAIL3D_AREA_DEFAULT)
+    if not isinstance(raw, dict):
+        return area
+    for k in area:
+        try:
+            v = float(raw.get(k, area[k]))
+        except (TypeError, ValueError):
+            continue
+        if v == v and abs(v) != float("inf"):          # 排除 NaN / inf
+            area[k] = v
+    # 区域不成立（上限不大于下限）时整块回落到默认值，避免前端取景退化
+    if area["lat_min"] >= area["lat_max"] or area["lon_min"] >= area["lon_max"] or area["alt_min_m"] >= area["alt_max_m"]:
+        logger.warning("config/trail3d.json 的 area 非法（上限须大于下限），已使用默认区域 %s", _TRAIL3D_AREA_DEFAULT)
+        return dict(_TRAIL3D_AREA_DEFAULT)
+    return area
+
+
+def _trail3d_top(raw) -> float:
+    """v3.7.3 终端空域几何顶高（米）：缺失/非法回落 4500（原 4800）。
+    仅影响 3D 空域体侧壁/顶线/棱线，不影响 area.alt_max_m 的雷达目标筛选。"""
+    try:
+        v = float(raw)
+    except (TypeError, ValueError):
+        return 4500.0
+    return v if (v == v and 0 < v < float("inf")) else 4500.0
 
 
 def create_app(config: AppConfig, db: Database, fdr_store: FDRStore | None = None, radar_history_store: RadarHistoryStore | None = None, voice_receiver: VoiceReceiver | None = None, asr_receiver: AsrReceiver | None = None) -> Flask:
@@ -41,10 +79,86 @@ def create_app(config: AppConfig, db: Database, fdr_store: FDRStore | None = Non
     def index():
         return render_template("index.html")
 
+    # ── 系统自重启（v3.6.0）────────────────────────────────────
+    # 改模板/代码后无需登录宿主机手工重启：派生一个脱离当前进程的 shell，
+    # 等 5000 端口释放后按 start_aftn.sh 同样方式拉起新实例，本进程随即退出。
+    # 仅允许本机回环调用（防被远程随意重启）。
+    @app.route("/api/system/restart", methods=["GET", "POST"])
+    def api_system_restart():
+        if request.remote_addr not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+            return jsonify({"ok": False, "error": "仅允许本机调用"}), 403
+        import os
+        import os as _os
+        import shlex
+        import subprocess as _sp
+        import sys as _sys
+        import threading
+        import time as _t
+
+        proj = Path(str(_config_file)).resolve().parent
+        log_dir = proj / "logs"
+        port = int(getattr(getattr(config, "web", None), "port", 5000) or 5000)
+        try:
+            log_dir.mkdir(parents=True, exist_ok=True)
+            if os.name == "nt":
+                # Windows：派生一个脱离控制台的 Python 助手进程，
+                # 由它等待端口释放后再拉起新实例（无 shell，避免引号转义问题）
+                _helper_src = (
+                    "import os, socket, subprocess, sys, time\n"
+                    "port, proj, exe, cfg, log_dir = sys.argv[1:6]\n"
+                    "deadline = time.time() + 30\n"
+                    "while time.time() < deadline:\n"
+                    "    s = socket.socket()\n"
+                    "    try:\n"
+                    "        s.bind(('0.0.0.0', int(port))); s.close(); break\n"
+                    "    except OSError:\n"
+                    "        s.close(); time.sleep(0.2)\n"
+                    "log = open(os.path.join(log_dir, 'restart.log'), 'ab')\n"
+                    "subprocess.Popen([exe, '-m', 'aftn_web', '-c', cfg, '--log-dir', log_dir],\n"
+                    "                 cwd=proj, stdout=log, stderr=log,\n"
+                    "                 creationflags=0x00000008 | 0x00000200)\n"
+                )
+                _sp.Popen(
+                    [_sys.executable, "-c", _helper_src,
+                     str(port), str(proj), _sys.executable,
+                     str(_config_file), str(log_dir)],
+                    cwd=str(proj), stdin=_sp.DEVNULL,
+                    stdout=_sp.DEVNULL, stderr=_sp.DEVNULL,
+                    creationflags=0x00000008 | 0x00000200,  # DETACHED_PROCESS | NEW_PROCESS_GROUP
+                    close_fds=True,
+                )
+            else:
+                # Linux/macOS：等旧进程释放端口后按 start_aftn.sh 同样方式拉起新实例
+                cmd = (
+                    "for i in $(seq 1 150); do ss -tln 2>/dev/null | grep -q ':%d ' || break; sleep 0.2; done; "
+                    "ss -tln 2>/dev/null | grep -q ':%d ' && exit 0; "
+                    "cd %s && nohup %s -m aftn_web -c %s --log-dir %s >> %s 2>&1 &"
+                ) % (
+                    port, port,
+                    shlex.quote(str(proj)),
+                    shlex.quote(_sys.executable),
+                    shlex.quote(str(_config_file)),
+                    shlex.quote(str(log_dir)),
+                    shlex.quote(str(log_dir / "restart.log")),
+                )
+                _sp.Popen(["/bin/sh", "-c", cmd], cwd=str(proj), start_new_session=True,
+                          stdout=_sp.DEVNULL, stderr=_sp.DEVNULL, close_fds=True)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("自重启派生失败: %s", exc)
+            return jsonify({"ok": False, "error": "无法派生重启进程: %s" % exc}), 500
+        logger.info("收到自重启请求（remote=%s），0.6s 后退出并拉起新实例", request.remote_addr)
+
+        def _exit_soon() -> None:
+            _t.sleep(0.6)
+            _os._exit(0)          # 直接退出，让助手进程接管端口
+
+        threading.Thread(target=_exit_soon, daemon=True).start()
+        return jsonify({"ok": True, "port": port, "msg": "重启中，约 3~5 秒后恢复"})
+
     @app.route("/api/maplist")
     def api_maplist():
         """返回 maplist.txt 中定义的地图文件列表（含默认启用状态）"""
-        map_dir = Path("/home/share/atc_datahub/map")
+        map_dir = paths.map_dir()
         lst = map_dir / "maplist.txt"
         entries: list[dict] = []
         if lst.exists():
@@ -62,16 +176,58 @@ def create_app(config: AppConfig, db: Database, fdr_store: FDRStore | None = Non
 
     @app.route("/api/map_file/<name>")
     def api_map_file(name: str):
-        """读取 /home/share/atc_datahub/map/<name>.txt 地图文件"""
+        """读取 map 目录下 <name>.txt 地图文件"""
         import os
         safe = os.path.basename(name)
-        filepath = Path("/home/share/atc_datahub/map") / f"{safe}.txt"
+        filepath = paths.map_dir() / f"{safe}.txt"
         if not filepath.exists():
             return jsonify({"error": "file not found"}), 404
         for enc in ("utf-8-sig", "gbk", "utf-8"):
             try:
                 with open(filepath, "r", encoding=enc) as f:
                     text = f.read()
+                break
+            except UnicodeDecodeError:
+                continue
+        else:
+            return jsonify({"error": "decode failed"}), 500
+        return text, 200, {"Content-Type": "text/plain; charset=utf-8"}
+
+    # ── KML 徒步轨迹（v3.7.33）：项目根 trails/ 下的 .kml 文件，供 3D 雷达页导入显示 ──
+    @app.route("/api/trails")
+    def api_trails():
+        """列出 trails 目录下的 .kml 轨迹文件（按文件名排序，仅文件名，不含坐标数据）"""
+        d = paths.trails_dir()
+        entries: list[dict] = []
+        if d.is_dir():
+            for p in sorted(d.glob("*.kml"), key=lambda x: x.name):
+                try:
+                    st = p.stat()
+                    entries.append({"name": p.name, "size": st.st_size, "mtime": st.st_mtime})
+                except OSError:
+                    continue
+        return jsonify(entries)
+
+    @app.route("/api/trail_file/<path:name>")
+    def api_trail_file(name: str):
+        """读取 trails 目录下指定 .kml 文件原文；限制在目录内，防目录穿越"""
+        import os
+        safe = os.path.basename(name)
+        if not safe.lower().endswith(".kml"):
+            return jsonify({"error": "only .kml files are allowed"}), 400
+        d = paths.trails_dir()
+        fp = d / safe
+        # 解析后必须仍位于 trails 目录内（拒绝 ../ 穿越与符号链接逃逸）
+        try:
+            if fp.resolve().parent != d.resolve():
+                return jsonify({"error": "invalid path"}), 400
+        except OSError:
+            pass
+        if not fp.is_file():
+            return jsonify({"error": "file not found"}), 404
+        for enc in ("utf-8-sig", "utf-8", "gbk"):
+            try:
+                text = fp.read_text(encoding=enc)
                 break
             except UnicodeDecodeError:
                 continue
@@ -213,6 +369,8 @@ def create_app(config: AppConfig, db: Database, fdr_store: FDRStore | None = Non
             "note": result["note"],
             "ai_enabled": ai_draw.ai_session_active(),
             "ai_remaining": ai_draw.ai_session_remaining(),
+            "fix_hit": result.get("fix_hit", []),
+            "fix_miss": result.get("fix_miss", []),
         })
 
     @app.route("/api/overlays")
@@ -599,9 +757,14 @@ def create_app(config: AppConfig, db: Database, fdr_store: FDRStore | None = Non
                 "vert_exag": float(raw.get("vert_exag", 5)) or 5,
                 "dropline_interval_s": float(raw.get("dropline_interval_s", 60)) or 60,
                 "dropline_opacity": min(1.0, max(0.0, float(raw.get("dropline_opacity", 0.8)))),
+                # v3.7.3 终端空域几何顶高（米），前端 TMA_TOP_M 由此覆盖
+                "tma_top_m": _trail3d_top(raw.get("tma_top_m")),
+                # v3.6.9 3D 雷达数据筛选区域（原先硬编码在前端，改这里刷新即可生效）
+                "area": _trail3d_area(raw.get("area")),
             })
         except Exception:
-            return jsonify({"alt_min_m": 30, "alt_max_m": 6000, "vert_exag": 5, "dropline_interval_s": 60, "dropline_opacity": 0.8})
+            return jsonify({"alt_min_m": 30, "alt_max_m": 6000, "vert_exag": 5, "dropline_interval_s": 60,
+                            "dropline_opacity": 0.8, "tma_top_m": 4500.0, "area": _trail3d_area(None)})
 
     @app.route("/api/config/map_bg")
     def api_config_map_bg():

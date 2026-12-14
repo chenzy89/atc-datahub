@@ -65,13 +65,20 @@ python3 -m aftn_web -c config.json --log-dir ./logs
 
 按 `Ctrl+C` 终止。
 
-**后台运行（建议配合 systemd）**：
+**后台运行 / 重启（推荐用脚本，v3.6.0 起支持 `-r`）**：
 
 ```bash
-nohup python3 -m aftn_web -c config.json --log-dir ./logs &
-echo $! > /tmp/aftn_web.pid
-# 终止：kill $(cat /tmp/aftn_web.pid)
+bash start_aftn.sh                    # 启动（未运行才启动；已在运行则提示退出）
+bash start_aftn.sh -r                 # 重启：先优雅停止、等端口释放，再启动（改模板后必须用这个）
+bash start_aftn.sh -s                 # 停止
+bash start_aftn.sh -t                 # 查看状态（端口 / PID / 当前页面版本）
 ```
+
+`-r` 会轮询等待 5000 端口真正释放（最多 30s）再启动，避免旧进程优雅退出（约 2~4s）期间误判"仍在运行"而不重启。
+
+> ⚠️ **不要手工 `echo $! > /tmp/aftn_web.pid`**。PID 文件是应用的互斥锁，由应用自己写入与删除；手工写入会让下一次启动被判定为"进程已运行"而直接退出。
+
+**不要用 `pkill -f aftn_web && bash start_aftn.sh` 这种写法**：`pkill` 是异步的，`start_aftn.sh` 可能在旧进程还没退完时做端口检查从而跳过启动，最终服务全停（v3.6.0 前的脚本踩过这个坑，现已修复）。
 
 ### 4. 访问
 
@@ -338,6 +345,20 @@ GET /api/aftn_messages?message_type=FPL&limit=50
   - 部分缺失 → 只处理缺的小时；`当前小时/上一小时` 始终刷新（云图整点内仍会陆续到）
   - 前端月视图改为**先渲染已入库数据，再后台补全**，打开即出图
 - **可选取样**：`config.json` 的 `cloud_cover.sample_per_hour`（默认 `0`=全部；设为如 `2` 则每小时只取前 2 张参与平均）——首次补全新历史时能再快 ~90%，代价是均值略粗。
+
+## 自重启接口（v3.6.0）
+
+改模板/代码后不必登录宿主机手工重启：
+
+```bash
+curl -X POST http://127.0.0.1:5000/api/system/restart
+# → {"ok": true, "port": 5000, "msg": "重启中，约 3~5 秒后恢复"}
+```
+
+- 仅接受**本机回环**调用（`127.0.0.1`/`::1`），远程访问返回 403。
+- 实现：派生一个脱离当前进程的 `/bin/sh`，轮询等 5000 端口释放（最多 30s，若期间已被别的实例占用则直接退出防双开），再按 `start_aftn.sh` 同方式 `nohup python3 -m aftn_web ...` 拉起新实例；本进程 0.6s 后 `os._exit(0)`。
+- 新实例的标准输出追加到 `logs/restart.log`，异常排查看这里。
+- 注意：退出是硬退出，正在写入的 SQLite 事务可能回滚；建议避开整点 AFTN 高峰，或先用页面确认无人在录入。
 
 ## 开机自启（systemd）
 
