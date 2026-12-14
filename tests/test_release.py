@@ -80,7 +80,7 @@ class Plans(unittest.TestCase):
     def test_web(self):
         app = create_app(SimpleNamespace(config_file=""), self.db)
         client = app.test_client()
-        self.assertIn(b"v4.1.2", client.get("/").data)
+        self.assertIn(b"v4.1.3", client.get("/").data)
         self.assertEqual(client.get("/operations?day=invalid").status_code, 400)
         self.assertIn(b"OLD", client.get("/operations?day="+self.day+"&callsign=test1").data)
         self.assertEqual(client.get("/api/aftn_health").status_code, 503)

@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ATC综合数据中心 v4.1.2</title>
+<title>ATC综合数据中心 v4.1.3</title>
 <style>
 /* ══════════════════════════════════════════════
    Dark Professional Theme
@@ -660,7 +660,7 @@ canvas#radarMap {
 
 <div class="header">
   <h1>🛩 ATC综合数据中心</h1>
-  <span class="badge">v4.1.2</span> <a href="/operations" target="_blank" rel="noopener" style="color:inherit">运行日报</a>
+  <span class="badge">v4.1.3</span> <a href="/operations" target="_blank" rel="noopener" style="color:inherit">运行日报</a>
   <button class="ai-gear-btn" onclick="openAiConfig()" title="AI 工具配置（API Keys）">⚙️</button>
 </div>
 
@@ -922,7 +922,7 @@ canvas#radarMap {
   <button onclick="skyView('oblique')">斜视</button>
   <button onclick="skyView('all')">全域</button>
   <button id="skyLight" onclick="skyView('light')" title="切换卫星底图亮度">原色</button>
-  <button id="skySize" onclick="skyView('size')" title="切换航空器符号大小，不改变实际航迹">模型<b id="skyScale">1.5×</b></button>
+  <button id="skySize" onclick="skyView('size')" title="切换航空器符号大小，不改变实际航迹">模型<b id="skyScale">1×</b></button>
 </div>
   <div style="position:absolute;top:14px;left:16px;pointer-events:none;">
     <div id="live3dUtcChip" class="l3dChip" style="pointer-events:none;">
@@ -11213,12 +11213,7 @@ function openLive3DInner() {
 }
 
 // ══════════ v3.6.3 HUD 当前 UTC 时钟（每秒刷新，与数据更新无关）══════════
-var skyScale=1.5, skyTimeout, skyDim=true, skyLast=0;
-function skyLabelScale(sprite){
-  var width=320*10.5/(18*Math.max(420,innerHeight)*.96);
-  sprite.scale.set(width,width/5,1);
-}
-
+var skyScale=1, skyTimeout, skyDim=true, skyLast=0;
 window.skyView=function(action){
   var sc=_live.scene;
   if(!sc) return;
@@ -13021,13 +13016,10 @@ function _liveDrawLabel(g, cs, row2) {
   g.clearRect(0, 0, _LBL_W, _LBL_H);
   g.textAlign = 'left'; g.textBaseline = 'middle'; g.lineJoin = 'round';
   g.lineWidth = 2.5; g.strokeStyle = 'rgba(5,12,24,0.92)';
-  g.font = 'bold 18px Consolas, monospace';
-  g.fillStyle='rgba(2,17,32,.76)';
-  g.fillRect(0,4,Math.max(cs.length,row2.length)*11+15,55);
-  g.fillStyle='#60e4ff';g.fillRect(0,5,2,52);
+  g.font = 'bold 17px sans-serif';
   g.strokeText(cs, 4, 19); g.fillStyle = '#ffffff'; g.fillText(cs, 4, 19);
   g.font = 'bold 18px Consolas, "Courier New", monospace';
-  g.strokeText(row2, 4, 45); g.fillStyle = '#8eecff'; g.fillText(row2, 4, 45);
+  g.strokeText(row2, 4, 45); g.fillStyle = '#c9e2ff'; g.fillText(row2, 4, 45);
 }
 
 // 呼号标牌：屏幕尺寸恒定（sizeAttenuation=false）保证任意远近可读；锚点=左中，position 即文字起点。
@@ -13066,7 +13058,7 @@ function _liveLabel(cs, sc, f) {
   spr.renderOrder = 11;
   spr.frustumCulled = false;   // v3.7.9 修旋转时呼号闪烁：Sprite 包围球按世界尺度(0.16)算，
                                // 屏幕恒定尺寸渲染下旋转到边缘时整块被误剔除 → 标牌弹出/消失式闪烁
-  skyLabelScale(spr);
+  spr.scale.set(0.164, 0.0328, 1);                  // 5:1 画布；字号减半 → 屏幕字高减半
   spr.userData.sig = sig;
   spr.userData.cv = cv;
   sc.scene.add(spr);
@@ -13778,10 +13770,9 @@ function applyLiveGL() {
     // v3.7.18 航向 + 爬升梯度俯仰（动态，无固定角）+ 左/右转弯坡度
     var att = _liveAttitude(f.cs, f);
     plane.grp.rotation.set(att.pitch, -hdR, att.roll);   // 机头指向航向（北=-z，东=+x）
-    // 标牌沿相机右轴偏移，旋转后仍与飞机保持间距。
-    var off = sc.planeSize * 0.68;
-    var right=sc.camera.matrixWorld.elements;
-    lbl.position.set(px + right[0]*off, py + right[1]*off, pz + right[2]*off);
+    // 标牌置于右翼外侧：世界偏移随航向旋转，字号屏幕恒定；随模型缩小同步减半
+    var off = sc.planeSize * 0.50;
+    lbl.position.set(px + Math.cos(hdR) * off, py, pz + Math.sin(hdR) * off);
     lbl.visible = _liveLabelVisible(f.cs);   // v3.7.21 图层总开关为默认值，单航班左键显式态覆盖它
 
     // v3.3.1 会话轨迹 + 每分钟垂线（仅关联计划航班）
@@ -14207,14 +14198,6 @@ function startLiveLoop() {
     try {                                        // v3.6.13 单帧渲染异常不再让画面静默冻结
     if (sc.mode === 'gl') {
       sc.controls.update();
-      if(sc.controls.getAzimuthalAngle()!==sc._dialAngle){
-        var axis=sc.camera.matrixWorld.elements;
-        var right=(sc.cameraRight||(sc.cameraRight=new THREE.Vector3())).set(axis[0],axis[1],axis[2]);
-        for(var key in _live.planes){
-          var label=_live.sprites[key], plane=_live.planes[key];
-          if(label && plane) label.position.copy(plane.grp.position).addScaledVector(right,sc.planeSize*.68);
-        }
-      }
       _adaptiveFrame(sc, dt);                  // v3.7.1 与回放视图同一套自适应策略
       _liveMeasureFrame(sc);                   // v3.7.13 机间测距线/标牌跟随两机
       sc.renderer.render(sc.scene, sc.camera);
@@ -14238,7 +14221,6 @@ function _onLiveResize() {
     sc.camera.aspect = box.clientWidth / box.clientHeight;
     sc.camera.updateProjectionMatrix();
     sc.renderer.setSize(box.clientWidth, box.clientHeight);
-    Object.keys(_live.sprites).forEach(function(k){skyLabelScale(_live.sprites[k]);});
   } else {
     sc.W = box.clientWidth || window.innerWidth; sc.H = box.clientHeight || window.innerHeight;
     sc.canvas.width = sc.W; sc.canvas.height = sc.H;
