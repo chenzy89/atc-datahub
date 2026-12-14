@@ -678,9 +678,8 @@ def main(argv: list[str] | None = None) -> int:
     total_parsed = [0]
 
     # ── AFTN 分片重组状态（数据源会把一份电报切成多个 UDP 包）──
-    _AFTN_TERMINATOR = "\x03"       # ETX：AFTN 电报终止标志符
-    _AFTN_BUFFER_MAX = 512 * 1024    # 重组缓冲区上限，防内存无限增长
-    _aftn_buffer = ""
+    from .ingest import Frames, Inbox
+    frames = Frames()
 
     def _clean_aftn_text(raw_text: str, keep_etx: bool = False) -> str:
         """清洗 AFTN 报文文本：
@@ -738,6 +737,7 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 result = parser_aftn.parse(_sub_payload, received_at=received_at)
             except Exception:
+                inbox.errors += 1
                 logger.exception("parse error from %s:%d", addr, port)
                 continue
 
@@ -916,21 +916,8 @@ def main(argv: list[str] | None = None) -> int:
                             total_received[0], total_parsed[0],
                         )
                     else:
-                        # DOF 精确匹配不到，降级到无视 DOF 查找
-                        fallback = db.find_flight_plans_by_key(plan.callsign, plan.adep, plan.adest)
-                        if fallback:
-                            db.update_chg_route_by_id(fallback[0]["id"], plan.route)
-                            logger.info(
-                                "[CHG] %s %s->%s DOF=%s 未精确匹配，fallback 更新航路 (id=%d, total: recv=%d, parsed=%d)",
-                                plan.callsign, plan.adep, plan.adest, plan.dof,
-                                fallback[0]["id"], total_received[0], total_parsed[0],
-                            )
-                        else:
-                            logger.info(
-                                "[CHG] %s %s->%s DOF=%s 无匹配计划，忽略 (total: recv=%d, parsed=%d)",
-                                plan.callsign, plan.adep, plan.adest, plan.dof,
-                                total_received[0], total_parsed[0],
-                            )
+                        logger.warning("[CHG] no unique active plan %s %s-%s DOF=%s",
+                                       plan.callsign, plan.adep, plan.adest, plan.dof)
             else:
                 # DLA：upsert
                 db.upsert_flight_plan(plan)
@@ -950,9 +937,9 @@ def main(argv: list[str] | None = None) -> int:
                 total_parsed[0],
             )
 
-    def on_aftn_message(payload: bytes, addr: str, port: int, received_at: datetime) -> None:
+    def on_aftn_message(payload: bytes, addr: str, port: int, received_at: datetime, stamp: float) -> None:
         """UDP 回调：分片缓存，遇到 ETX(\x03) 终止符才切出完整电报处理"""
-        nonlocal total_received, _aftn_buffer
+        nonlocal total_received
         total_received[0] += 1
 
         # ── 提取原始文本 ─────────────────────────────────────
@@ -970,38 +957,16 @@ def main(argv: list[str] | None = None) -> int:
         # ── 清洗：统一 \r\n 分行、去掉控制符（保留 ETX 用于分片切分）──
         raw_text = _clean_aftn_text(raw_text, keep_etx=True)
 
-        # ── 分片重组：缓存直到出现报文终止标志符（ETX \x03）──
-        _aftn_buffer += raw_text
-
-        # 缓冲区上限保护：超限强制处理（防数据源异常导致积压/内存膨胀）
-        if len(_aftn_buffer) > _AFTN_BUFFER_MAX:
-            logger.warning(
-                "AFTN 重组缓冲区超限(%d>%d)，强制处理残余数据",
-                len(_aftn_buffer), _AFTN_BUFFER_MAX,
-            )
-            try:
-                _handle_telegram(_aftn_buffer.strip(), addr, port, received_at)
-            except Exception:
-                logger.exception("AFTN telegram handler error (buffer overflow)")
-            _aftn_buffer = ""
-            return
-
-        # 循环切出所有完整电报（一个 UDP 包可能包含多条完整电报）
-        while True:
-            idx = _aftn_buffer.find(_AFTN_TERMINATOR)
-            if idx < 0:
-                break
-            complete = _aftn_buffer[:idx]
-            _aftn_buffer = _aftn_buffer[idx + 1:]
-            complete = complete.strip()
-            if not complete:
-                continue
+        for complete in frames.feed((addr, port), raw_text, stamp):
             try:
                 _handle_telegram(complete, addr, port, received_at)
             except Exception:
+                inbox.errors += 1
                 logger.exception("AFTN telegram handler error")
 
-    receiver = UdpReceiver(config.aftn, on_aftn_message)
+    inbox = Inbox(on_aftn_message, frames)
+    inbox.worker.start()
+    receiver = UdpReceiver(config.aftn, inbox.submit)
     receiver.start()
 
     # Flask web 服务
@@ -1018,6 +983,7 @@ def main(argv: list[str] | None = None) -> int:
         host="127.0.0.1",
         port=18766,
     )
+    app.extensions["aftn_status"] = inbox.status
     web_host = config.web.host
     web_port = config.web.port
 
@@ -1035,8 +1001,7 @@ def main(argv: list[str] | None = None) -> int:
             sys.exit(1)
         logger.info("received signal %d, shutting down...", signum)
         stop_requested[0] = True
-        _remove_pid_file()
-        receiver.stop()
+
 
     signal.signal(signal.SIGINT, signal_handler)
     signal.signal(signal.SIGTERM, signal_handler)
@@ -1065,8 +1030,13 @@ def main(argv: list[str] | None = None) -> int:
         pass
     finally:
         receiver.stop()
-        if radar_receiver:
-            radar_receiver.stop()
+        for service in (radar_receiver, voice_receiver, asr_receiver, inbox):
+            if service:
+                try:
+                    service.stop()
+                except Exception:
+                    logger.exception("shutdown failed for %s", type(service).__name__)
+        _remove_pid_file()
         logger.info("shutdown complete")
 
     return 0

@@ -43,6 +43,11 @@ def _tool_def(name: str, description: str, input_schema: dict) -> dict:
     }
 
 TOOL_DEFINITIONS = [
+    _tool_def("daily_flight_report", "按执飞日汇总计划，可选精确呼号查看时间线",
+              {"type": "object", "required": ["day"], "properties": {
+                  "day": {"type": "string", "description": "YYYY-MM-DD"},
+                  "callsign": {"type": "string"}}}),
+
     _tool_def(
         "get_system_stats",
         "获取系统概览统计信息（飞行计划数、AFTN报文数、ASR状态等）",
@@ -392,7 +397,9 @@ class MCPServer:
             raise ValueError(f"Unknown method: {method}")
 
     def _handle_tool_call(self, name: str, args: dict) -> dict:
+        from .reports import report
         handler = {
+            "daily_flight_report": lambda day, callsign="": report(self.db, day, callsign),
             "get_system_stats": self._get_system_stats,
             "search_flight_plans": self._search_flight_plans,
             "get_flight_info": self._get_flight_info,

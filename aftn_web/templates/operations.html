@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>运行日报 · ATC</title>
+<style>
+body{font:16px/1.65 system-ui;background:#0c1927;color:#e6edf4;margin:5vh auto;padding:0 5%;max-width:1060px}
+a,small{color:#74ded6}section,article{background:#15283b;padding:1.3rem;margin:1rem 0;border-radius:10px;overflow-wrap:anywhere}
+input,button{padding:.65rem;border:0;border-radius:5px;font:inherit;margin:4px}button{background:#74ded6;cursor:pointer}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:1rem}
+b{display:block;font-size:1.45rem}h2{font-size:1.15rem}p{color:#b6cbdf}
+</style>
+<a href="/">← 综合数据中心</a><h1>运行日报</h1>
+<form>执飞日 <input type="date" name="day" value="{{data.day}}" required>
+<input name="callsign" value="{{key}}" placeholder="输入完整呼号查看航班" maxlength="16"><button>查询</button>
+<button type="button" onclick="window.print()">打印 / 保存 PDF</button></form>
+<section><small>全日统计 · 各项可重叠</small><div class="grid">
+{% for name,n in [('计划',data.total),('有起飞时间',data.departed),('有落地时间',data.arrived),('取消',data.cancelled)] %}
+<div><b>{{n}}</b>{{name}}</div>{% endfor %}</div></section>
+{% if key.strip() %}
+<h2>{{key|upper}} · 航班时间线</h2>
+{% for p in data.plans %}
+<article><b>{{p.adep}} → {{p.adest}}</b>{{p.message_types}}
+<p>预计起飞 {{p.etd or '—'}} → 预计落地 {{p.eta or '—'}}<br>
+实际起飞 {{p.atd or '—'}} → 实际落地 {{p.ata or '—'}}</p>
+航路 {{p.route or '—'}} · 移交点 {{p.handover_pt or '—'}}</article>
+{% else %}当日没有匹配计划。{% endfor %}
+{% if data.truncated %}仅展示前 50 条。{% endif %}{% endif %}
+<section><small>AFTN · 当前进程 · 每 5 秒刷新</small><p id="health">读取中…</p></section>
+<script>
+async function refresh(){
+ const el=document.getElementById('health');
+ try{
+ const response=await fetch('/api/aftn_health',{cache:'no-store'});
+ const d=await response.json();
+ el.textContent=d.alive?['处理线程运行中',d.age_seconds===null?'未收到数据':'距上次收包 '+d.age_seconds+' 秒',
+ '已处理 '+d.processed,'排队 '+d.queued,'队满丢包 '+d.dropped,'重组丢弃 '+d.discarded,'处理异常 '+d.errors].join(' · '):'处理线程未运行';
+ }catch{el.textContent='状态读取失败'}
+ setTimeout(refresh,5000);
+}
+refresh();
+</script></html>

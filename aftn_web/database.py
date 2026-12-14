@@ -7,7 +7,7 @@ import logging
 import sqlite3
 import threading
 import time
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -1094,22 +1094,26 @@ class Database:
                           dof: date, route: str) -> bool:
         """按 callsign+adep+adest+dof 查找飞行计划，更新航路（CHG 编组15）"""
         conn = self._get_conn()
-        existing = conn.execute(
-            "SELECT id, message_types FROM flight_plans "
-            "WHERE callsign=? AND adep=? AND adest=? AND dof=?",
-            (callsign.upper(), adep.upper()[:4], adest.upper()[:4], _fmt_date(dof)),
-        ).fetchone()
-        if not existing:
+        if not dof:
             return False
-
-        msg_types = self._merge_message_type(existing["message_types"] or "", "CHG")
-        now = _fmt_dt(datetime.utcnow())
-        new_handover = get_resolver().resolve(route) if route else ""
-        conn.execute(
-            "UPDATE flight_plans SET route=?, handover_pt=?, message_types=?, updated_at=? WHERE id=?",
-            (route, new_handover, msg_types, now, existing["id"]),
-        )
-        conn.commit()
+        handover = get_resolver().resolve(route) if route else ""
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            rows = conn.execute(
+                "SELECT id, message_types FROM flight_plans "
+                "WHERE callsign=? AND adep=? AND adest=? AND dof=? "
+                "AND COALESCE(message_types,'') NOT LIKE '%CNL%' "
+                "AND source_message_type!='CNL' AND COALESCE(ata,'')='' LIMIT 2",
+                (callsign.upper(), adep.upper()[:4], adest.upper()[:4], _fmt_date(dof)),
+            ).fetchall()
+            if len(rows) != 1:
+                return False
+            row = rows[0]
+            types = self._merge_message_type(row["message_types"] or "", "CHG")
+            conn.execute(
+                "UPDATE flight_plans SET route=?, handover_pt=?, message_types=?, updated_at=? WHERE id=?",
+                (route, handover, types, _fmt_dt(datetime.now(timezone.utc)), row["id"]),
+            )
         return True
 
     def update_chg_route_by_id(self, fpl_id: int, route: str) -> bool:
@@ -1387,6 +1391,15 @@ class Database:
                 codes.update(sub)
         return codes
 
+    def save_voice_snapshot(self, rows):
+        """Persist cumulative slot values in one transaction."""
+        conn = self._get_conn()
+        with conn:
+            conn.executemany(
+                "INSERT OR REPLACE INTO voice_duration "
+                "(date, channel, slot, duration) VALUES (?, ?, ?, ?)", rows,
+            )
+
     def save_voice_duration(self, date_str: str, channel: int,
                              slot: int, duration: float) -> None:
         """持久化语音通话时长到 DB（直接覆盖，调用方提供累计值）"""
@@ -1493,7 +1506,7 @@ class Database:
         return row[0] if row else 0
 
     def migrate_asr_wavpath(self) -> int:
-        """迁移存量 wavfilepath：Windows 盘符路径 D:\... → file:///mnt/..."""
+        r"""迁移存量 wavfilepath：Windows 盘符路径 D:\... → file:///mnt/..."""
         import re
         conn = self._get_conn()
         rows = conn.execute(

@@ -75,6 +75,9 @@ def create_app(config: AppConfig, db: Database, fdr_store: FDRStore | None = Non
 
     # ── 页面 ──────────────────────────────────────────────────
 
+    from .reports import register
+    register(app, db)
+
     @app.route("/")
     def index():
         return render_template("index.html")

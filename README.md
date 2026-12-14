@@ -1,8 +1,16 @@
-# ATC AFTN WebHub
+# ATC 综合数据中心 v4.1.0
 
-AFTN（Aeronautical Fixed Telecommunication Network）报文实时接收、存储与 Web 查询系统。
+平台汇集 AFTN、CAT062 雷达、航迹回放、语音与 ASR、气象云图和流量统计。基础 Web 服务使用 Flask 和 SQLite。按现场配置启用各数据源，语音、地图和 AI 等可选功能需要对应的依赖及数据文件。
 
-## 功能特性
+## v4.1.0 使用入口
+
+- 首页点击「运行日报」或打开 [/operations](/operations)。默认按 UTC 当日查询，输入完整呼号查看同日各航段、起降时间、航路和移交点。支持浏览器打印或另存为 PDF。
+- GET `/api/aftn_health` 返回当前进程接收指标。查看距最后收包秒数、队列深度与丢弃计数。处理线程存活不能证明组播正常。
+- MCP 工具 `daily_flight_report` 接受 day 和可选 callsign。例如 `{"day":"2026-12-14","callsign":"TEST1"}`。报表由本机 SQL 生成，不调用外部模型。
+- 升级前阅读 [部署与回滚](DEPLOYMENT.md)。开发前阅读 [协作规范](AGENTS.md)、[架构](ARCHITECTURE.md)、[数据库](DATABASE.md) 和 [业务规则](BUSINESS_RULES.md)。
+- 离线验证命令为 `python -m unittest discover -s tests -v`。请在独立环境中运行，不要在生产机启动第二个接收进程。
+
+## AFTN 基础功能
 
 - **UDP 网络接收** — 监听组播/单播 UDP 报文，接收 AFTN 电报
 - **多报文类型解析** — 支持 FPL（飞行计划）、DEP（起飞报）、ARR（落地报）、DLA（延误报）

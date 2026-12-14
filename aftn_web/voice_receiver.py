@@ -562,8 +562,9 @@ class VoiceReceiver:
 
     def stop(self) -> None:
         self._running = False
-        # 保存所有通话时长到 DB，防止重启丢失 last burst 数据
-        self._flush_stale_bursts()
+        if self._thread:
+            self._thread.join(timeout=3)
+        self._flush_stale_bursts(force=True)
         self._flush_durations_to_db()
         if self._socket:
             try:
@@ -1095,15 +1096,16 @@ class VoiceReceiver:
         today = now.strftime("%Y-%m-%d")
         with self._duration_lock:
             day_data = self._duration_buckets.get(today, {})
-            for channel, buckets in day_data.items():
-                for slot, dur in enumerate(buckets):
-                    if dur > 0:
-                        try:
-                            db.save_voice_duration(today, channel, slot, dur)
-                        except Exception:
-                            pass
+            rows = [(today, channel, slot, dur)
+                    for channel, buckets in day_data.items()
+                    for slot, dur in enumerate(buckets) if dur > 0]
+            if rows:
+                try:
+                    db.save_voice_snapshot(rows)
+                except Exception:
+                    logger.exception("voice snapshot failed")
 
-    def _flush_stale_bursts(self) -> None:
+    def _flush_stale_bursts(self, force=False) -> None:
         """清理超过静默阈值的突发通话（使用 VAD 静音计数器）
 
         在 get_status 和定期维护时调用，作为 _track_duration 的后备保障。
@@ -1113,7 +1115,7 @@ class VoiceReceiver:
             for channel in list(self._burst_start.keys()):
                 # 检查 VAD 静音计数器
                 silence_dur = self._vad_silence_duration.get(channel, 0.0)
-                if silence_dur > self._silence_threshold:
+                if force or silence_dur > self._silence_threshold:
                     burst_start = self._burst_start.pop(channel, None)
                     voice_dur = self._burst_voice_duration.pop(channel, None) or 0.0
                     if burst_start is not None and voice_dur > 0.5:
