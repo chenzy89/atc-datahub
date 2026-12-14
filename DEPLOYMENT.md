@@ -1,8 +1,21 @@
-# v4.1.0 服务器升级与回退
+# v4.1.1 服务器升级与回退
 
-交付目录为 W:/atc_datahub_sync/2026-12-14-v4.1.0。请在 Linux 上进入对应目录，先查看 manifest.json 中的 Git 提交和文件清单。下例假设共享根目录为 /home/share。用 systemctl cat 和进程工作目录核对真实项目路径、服务名、Python 环境及配置文件。仓库中的 service 范例路径可能与现场不同。
+交付目录为 W:/atc_datahub_sync/2026-12-14-v4.1.1。请在 Linux 上进入对应目录，先查看 manifest.json 中的 Git 提交和文件清单。下例假设共享根目录为 /home/share。用 systemctl cat 和进程工作目录核对真实项目路径、服务名、Python 环境及配置文件。仓库中的 service 范例路径可能与现场不同。
 
-## 预检
+## 推荐使用交互脚本
+
+本包包含 v4.1.0 全部改动，从打包时的服务器版本直接升级，无需先安装 v4.1.0。请使用启动平台的 Linux 账号，在维护窗口操作。
+
+    cd /home/share/atc_datahub_sync/2026-12-14-v4.1.1
+    /usr/bin/python3 deploy.py
+
+输入 1 预检、2 升级、3 回退或 0 退出。也可传 check、apply、rollback。升级和回退会提示输入 YES。适用于现场 start_aftn.sh 启动、5000 端口和 /tmp/aftn_web.pid。systemd 托管请走下方手动流程。
+
+脚本在停服前将 config.json、config 目录和 SQLite 在线快照保存到当前账号 ~/.atc-backups/ 独立目录，执行 quick_check。请保护备份权限并定期核对空间。快照不含后续写入、外部录音和航迹文件。脚本不自动还原数据库。程序备份路径见下文。
+
+升级失败会尝试恢复旧程序并启动，若失败请查看 logs/_start_stdout.log 和 logs/aftn-web.log。回退后保留程序备份，重新升级前需人工归档旧备份。首页和处理线程通过检查后仍应核对各数据源。以下手动流程与菜单二选一。
+
+## 手动预检
 
     APP=/home/share/atc_datahub
     python3 install.py check "$APP"
@@ -12,7 +25,7 @@
     python3 install.py apply "$APP"
     (cd "$APP" && python3 -m unittest discover -s tests -p test_release.py -v)
 
-脚本不会停止或启动服务。备份放在项目同级的 atc_datahub.backup-v4.1.0 目录（前缀随 APP 变化）。测试通过后用原服务管理方式启动。确认首页 v4.1.0、运行日报、接收计数持续更新、无新增处理错误，检查原有雷达、语音、ASR 和最近入库时间。不要同时启动两个实例。
+手动使用 install.py 不会停止或启动服务。备份放在项目同级的 atc_datahub.backup-v4.1.1 目录（前缀随 APP 变化）。测试通过后用原服务管理方式启动。确认首页 v4.1.1、运行日报、接收计数持续更新、无新增处理错误，检查原有雷达、语音、ASR 和最近入库时间。不要同时启动两个实例。
 
 ## 回退
 

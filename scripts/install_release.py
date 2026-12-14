@@ -32,14 +32,14 @@ def replace(src, dst):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("check", "apply", "rollback"))
+    parser.add_argument("action", choices=("check", "apply", "rollback", "check-rollback"))
     parser.add_argument("root", type=Path)
     args = parser.parse_args()
     root = args.root.resolve(strict=True)
     manifest = json.loads((HERE / "manifest.json").read_text("utf8"))
     backup = root.with_name(root.name + ".backup-" + manifest["version"])
     files = manifest["files"]
-    back = args.action == "rollback"
+    back = args.action in ("rollback", "check-rollback")
     if not (root / "aftn_web/parser.py").is_file():
         raise SystemExit("Wrong project directory")
     for name, info in files.items():
@@ -60,7 +60,7 @@ def main():
                 replace(root / name, backup / name)
                 if digest(backup / name) != info["before"]:
                     raise SystemExit("Backup verification failed: " + name)
-    if args.action != "check":
+    if args.action in ("apply", "rollback"):
         for name, info in files.items():
             replace((backup if back else HERE / "payload") / name, root / name)
             if digest(root / name) != info["before" if back else "after"]:
