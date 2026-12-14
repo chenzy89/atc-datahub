@@ -1,0 +1,31 @@
+{
+  "source": "atc_datahub/map/China.txt",
+  "crs": "EPSG:4326",
+  "bounds": {
+    "west": 109.4,
+    "south": 19.9,
+    "east": 117.45,
+    "north": 25.65
+  },
+  "size": {
+    "width": 4096,
+    "height": 3152
+  },
+  "meters_per_degree": {
+    "lon": 102640.62,
+    "lat": 110574.0
+  },
+  "plane_meters": {
+    "width": 826257.0,
+    "height": 635800.5
+  },
+  "uv": {
+    "u_min": 0.0,
+    "u_max": 1.0,
+    "v_min": 0.0,
+    "v_max": 1.0,
+    "note": "图片第 0 行 = 北边界；three.js PlaneGeometry 的 v=1 在顶部，需 v = 1 - (lat-s)/(n-s)"
+  },
+  "polygons": 234,
+  "points": 10393
+}

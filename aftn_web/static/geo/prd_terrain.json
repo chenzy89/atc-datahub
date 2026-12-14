@@ -1,0 +1,56 @@
+{
+  "bounds": {
+    "west": 112.0,
+    "south": 21.5,
+    "east": 115.0,
+    "north": 23.5
+  },
+  "crs": "EPSG:4326",
+  "dem": {
+    "width": 4096,
+    "height": 2731,
+    "min_m": 0.0,
+    "max_m": 1265.12,
+    "flat": false,
+    "source": "广东省.tif.ovr + 香港/澳门 30m + KML 实测高程校正",
+    "correction": {
+      "date": "2026-11-24",
+      "method": "GPS 轨迹残差(IDW/高斯平滑)叠加到 DEM，仅轨迹周边生效",
+      "sigma_px": 2.0,
+      "alpha": 1.0,
+      "max_resid_m": 60.0,
+      "trails": [
+        "丫髻山.kml",
+        "凤凰山小滚部分.kml",
+        "江门圭峰山XC线.kml",
+        "香港凤凰径.kml",
+        "鲲鹏径第一段.kml",
+        "鲲鹏径第三段.kml",
+        "鲲鹏径第二段.kml"
+      ],
+      "points": 5421,
+      "resid_std_before_m": 18.52,
+      "resid_std_after_m": 8.91,
+      "baseline": "_backup_pretrail/prd_heightmap_original.png",
+      "previous": {
+        "date": "2026-11-24",
+        "resid_std_after_m": 8.91
+      }
+    }
+  },
+  "heightmap": "prd_heightmap.png",
+  "relief": "prd_relief.png",
+  "texture": "prd_z13_single.jpg",
+  "texture_previous": "prd_satellite.png",
+  "no_mipmap": true,
+  "texture_offset_measured_km": {
+    "east": 0.0,
+    "north": 0.0,
+    "method": "z13 vs prd_satellite.png 灰度梯度 phase correlation + NCC 精修，score=0.9965",
+    "note": "实测无整体平移；页面提供用户级东/北微调，存 localStorage"
+  },
+  "terrain_exag": 3.0,
+  "grid_seg": 768,
+  "source": "DEM: 广东 DEM 金字塔 60m（全省基底）; 香港特别行政区 30m（局部增强）; 澳门特别行政区 30m（局部增强）；海域 nodata 填 0；离线生成。影像: Level13 矩形区域.tif，裁切 112~115E / 21.5~23.5N 后缩至 12288×8867 单张贴图。",
+  "note": "v3.7.29：z13 单张贴图约 416MB/视图（关闭 mipmap，两套约 831MB）。分块方案代码已删除；3D 背景面板提供「z12轻量」开关可切回 prd_satellite.png（43MB/视图），另提供 z13 东/北微调。影像版权归原服务方，内部开发/测试用途，生产部署请替换为授权数据后重新生成。"
+}

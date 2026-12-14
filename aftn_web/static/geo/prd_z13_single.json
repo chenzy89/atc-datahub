@@ -1,0 +1,31 @@
+{
+  "zoom": 13,
+  "mode": "single_texture",
+  "bounds": {
+    "west": 112.0,
+    "south": 21.5,
+    "east": 115.0,
+    "north": 23.5
+  },
+  "source_pixels": [
+    17478,
+    12612
+  ],
+  "output_pixels": [
+    12288,
+    8867
+  ],
+  "source_resolution_m": 19.109,
+  "output_resolution_m": -537.623,
+  "crop_box": [
+    158,
+    406,
+    17636,
+    13018
+  ],
+  "quality": 92,
+  "crs": "WGS84 经纬度线性（与 prd_satellite.png 一致，无需 GCJ 纠偏）",
+  "note": "单张贴图试验版；原 z13 宽 17476 超过 16384 纹理上限，故按宽度缩放。影像版权归原服务方，内部开发/测试用途，生产部署请替换为授权数据后重新生成。",
+  "generated_at": "2026-11-20 17:42:38",
+  "sha256": "6d6b22b2da8558de80c59a59b4902c5b0ee341062fc179c80d1f86a535d2c6a9"
+}
