@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ATC综合数据中心 v4.1.3</title>
+<title>ATC综合数据中心 v4.2.0</title>
 <style>
 /* ══════════════════════════════════════════════
    Dark Professional Theme
@@ -660,7 +660,7 @@ canvas#radarMap {
 
 <div class="header">
   <h1>🛩 ATC综合数据中心</h1>
-  <span class="badge">v4.1.3</span> <a href="/operations" target="_blank" rel="noopener" style="color:inherit">运行日报</a>
+  <span class="badge">v4.2.0</span> <a href="/operations" target="_blank" rel="noopener" style="color:inherit">运行日报</a>
   <button class="ai-gear-btn" onclick="openAiConfig()" title="AI 工具配置（API Keys）">⚙️</button>
 </div>
 
@@ -922,7 +922,8 @@ canvas#radarMap {
   <button onclick="skyView('oblique')">斜视</button>
   <button onclick="skyView('all')">全域</button>
   <button id="skyLight" onclick="skyView('light')" title="切换卫星底图亮度">原色</button>
-  <button id="skySize" onclick="skyView('size')" title="切换航空器符号大小，不改变实际航迹">模型<b id="skyScale">1×</b></button>
+  <button id="skySize" onclick="skyView('terrain')" title="地形、空域和飞行高度统一放大倍率，点击切换 1× / 2× / 3×">高程<b id="skyScale">3×</b></button>
+  <output id="skyRatio" title="视图中心水平比例尺，最大放大至 1:50000" style="color:#adddea;text-align:center;font:11px Consolas,monospace;padding:5px 0;overflow-wrap:anywhere"></output>
 </div>
   <div style="position:absolute;top:14px;left:16px;pointer-events:none;">
     <div id="live3dUtcChip" class="l3dChip" style="pointer-events:none;">
@@ -7282,11 +7283,13 @@ window.submitAiDraw = submitAiDraw;
       var byCs = {};
       for (var i = 0; i < historyPoints.length; i++) {
         var pt = historyPoints[i];
+        pt.timeMs = Date.parse(pt.ts);
+        if (!Number.isFinite(pt.timeMs)) continue;
         var cs = pt.cs || pt.ss || '?';
         if (!byCs[cs]) byCs[cs] = [];
         byCs[cs].push(pt);
       }
-      for (var cs in byCs) byCs[cs].sort(function(a,b){return a.ts<b.ts?-1:a.ts>b.ts?1:0;});
+      for (var cs in byCs) byCs[cs].sort(function(a,b){return a.timeMs-b.timeMs;});
       replayTracks = byCs;
       state = STATE.PLAYING;
       updateUI();
@@ -7303,8 +7306,20 @@ window.submitAiDraw = submitAiDraw;
     } catch(e) { console.error('[REPLAY] startReplay:', e); hideReplayLoading(); }
   }
 
+  // 10Hz 数据刷新与逐帧绘制共享同一条时间轴，定时器抖动不改变播放速度。
+  var anchorTime, anchorWall, endMs;
+  function anchorReplay(ms) {
+    anchorTime=ms;
+    anchorWall=performance.now();
+    endMs=replayEndTime ? Date.parse(replayEndTime) : Infinity;
+  }
+  window._replayRenderTime=function(now) {
+    return state===STATE.PLAYING && replayTimer ?
+      Math.min(endMs,anchorTime+Math.max(0,now-anchorWall)*replaySpeed) : window._replayClockMs;
+  };
   function startPlaybackClock() {
     if (replayTimer) clearInterval(replayTimer);
+    anchorReplay(Date.parse(replayCurrentTime));
     replayTimer = setInterval(advanceReplay, 100);
   }
 
@@ -7313,16 +7328,12 @@ window.submitAiDraw = submitAiDraw;
     if (state !== STATE.PLAYING) return;
     if (!replayCurrentTime) return;
 
-    var stepMs = replaySpeed * 100;
-    var current = new Date(replayCurrentTime);
-    var next = new Date(current.getTime() + stepMs);
-    var nextTS = next.toISOString();
-
-    if (replayEndTime && nextTS > replayEndTime) {
+    var ms=window._replayRenderTime(performance.now());
+    if (ms>=endMs) {
       pauseReplay();
       return;
     }
-
+    var nextTS=new Date(ms).toISOString();
     replayCurrentTime = nextTS;
     updateReplayFrame(nextTS);
     _checkPendingVoiceStart();
@@ -7334,16 +7345,18 @@ window.submitAiDraw = submitAiDraw;
     // 回波图随回放时间同步（内部按分钟量化，仅在跨分钟时发请求）
     if (typeof window.cloudSyncReplay === 'function') window.cloudSyncReplay(ts);
     var tracks = [];
+    var tsMs=Date.parse(ts);
     for (var cs in replayTracks) {
       var pts = replayTracks[cs];
-      var best = null;
-      for (var i = 0; i < pts.length; i++) {
-        if (pts[i].ts <= ts) { best = pts[i]; } else { break; }
+      var i=0, hi=pts.length;
+      while(i<hi){
+        var mid=(i+hi)>>>1;
+        if(pts[mid].timeMs<=tsMs) i=mid+1; else hi=mid;
       }
+      var best=pts[i-1];
       if (best) {
         // 超过10秒无位置更新 → 视为已消失，不显示标牌
-        var tsMs = new Date(ts).getTime();
-        var bestMs = new Date(best.ts).getTime();
+        var bestMs = best.timeMs;
         if (tsMs - bestMs > 10000) {
           continue;
         }
@@ -7363,6 +7376,8 @@ window.submitAiDraw = submitAiDraw;
           sectorCode = _SECTOR_IDX_TO_CODE[best.si];
         }
         tracks.push({
+          replayPath: {points:pts,index:i-1},
+          heli: best.heli,
           callsign: best.cs, ssr: best.ss, latitude: best.lt, longitude: best.ln,
           heading: best.hd, flight_level: best.fl, speed: best.sp,
           adep: best.ap, adest: best.ad, runway: best.rw, flight_procedure: best.fp,
@@ -7405,7 +7420,9 @@ window.submitAiDraw = submitAiDraw;
 
   function pauseReplay() {
     if (state !== STATE.PLAYING) return;
+    replayCurrentTime=new Date(window._replayRenderTime(performance.now())).toISOString();
     state = STATE.PAUSED;
+    updateReplayFrame(replayCurrentTime);
     updateUI();
     if (replayTimer) { clearInterval(replayTimer); replayTimer = null; }
     _pauseVoice();
@@ -7526,6 +7543,7 @@ window.submitAiDraw = submitAiDraw;
 
   // ── 速度切换：同步语音播放速率 ──
   el.speed.addEventListener('change', function() {
+    if(state===STATE.PLAYING && replayTimer) anchorReplay(window._replayRenderTime(performance.now()));
     replaySpeed = parseInt(el.speed.value) || 4;
     Object.keys(_asrAudios).forEach(function(sc) {
       var au = _asrAudios[sc];
@@ -10549,7 +10567,7 @@ function renderSWStatic(sc) {
 
   // 终端区边界（FDRG.json，橙色闭合多边形贴地面）+ 3D 空域体（4500m 顶线 + 竖直角柱）
   if (sc.boundary && sc.boundary.length > 2 && _liveMapOn('airspace', sc)) {   // v3.7.32 航图要素-空域开关
-    var TMA_TOP = TMA_TOP_M * VERT_EXAG;      // v3.7.3 顶高 4500m（可配置）
+    var TMA_TOP = TMA_TOP_M * (sc === _live.scene ? _liveHeightScale : VERT_EXAG);      // v3.7.3 顶高 4500m（可配置）
     ctx.strokeStyle = '#ff8c42'; ctx.lineWidth = 2;
     var bPts3 = [];
     for (i = 0; i < sc.boundary.length; i++) {
@@ -11200,7 +11218,8 @@ function openLive3DInner() {
   }
   skyLast=0;
   _$('skyLight').hidden=_live.scene.mode!=='gl';
-  _live.scene.planeSize=_live.scene.ground*.009*skyScale;
+  _$('skyScale').textContent=_liveHeightScale+'×';
+
   _live.seq = 0;
   _live.radarHidden = false;
   _loadTrailKeep();                     // v3.6.4 恢复「保留航迹数」勾选与数量
@@ -11213,7 +11232,80 @@ function openLive3DInner() {
 }
 
 // ══════════ v3.6.3 HUD 当前 UTC 时钟（每秒刷新，与数据更新无关）══════════
-var skyScale=1, skyTimeout, skyDim=true, skyLast=0;
+var skyTimeout, skyDim=true, skyLast=0;
+// CSS 标准英寸为 96 px。相机目标平面上每像素的水平距离不得小于 1:50000。
+function liveMinDistance(height, camera){
+  var focal = camera ? camera.zoom/(2*Math.tan(camera.fov*Math.PI/360)) : .9;
+  return Math.max(1,height)*focal*50000*.0254/96;
+}
+function updateLiveScale(sc){
+  var gl=sc.mode==='gl';
+  var d=gl?sc.camera.position.distanceTo(sc.controls.target):sc.view.dist;
+  var min=gl?sc.controls.minDistance:liveMinDistance(sc.dims.h);
+  var ratio=Math.max(50000,Math.round(50000*d/min));
+  if(sc.lastRatio===ratio) return;
+  sc.lastRatio=ratio;
+  var el=_$('skyRatio');
+  el.textContent=ratio>=1000000?'1:'+(ratio/1000000).toFixed(2)+'M':'1:'+ratio;
+  el.style.color=ratio===50000?'#ffd37a':'#adddea';
+}
+// 1:200000 对应最短相机距离的四倍。使用视线深度，斜视时近处目标也受限。
+function liveSymbolFactor(depth,minDistance,distance){
+  // 远侧目标也按到达阈值时的投影锁定，近侧目标提前限幅。
+  var reference=4*minDistance+Math.max(0,depth-distance);
+  return Math.min(1,Math.max(0,depth)/reference);
+}
+function updateLiveSymbols(sc){
+  var camera=sc.camera;
+  camera.updateMatrixWorld();
+  var m=camera.matrixWorldInverse.elements;
+  var distance=camera.position.distanceTo(sc.controls.target);
+  for(var cs in _live.planes){
+    if(!Object.prototype.hasOwnProperty.call(_live.planes,cs)) continue;
+    var plane=_live.planes[cs], group=plane.grp, p=group.position;
+    if(!group.visible) continue;
+    var depth=-(m[2]*p.x+m[6]*p.y+m[10]*p.z+m[14]);
+    var size=sc.planeSize*liveSymbolFactor(depth,sc.controls.minDistance,distance);
+    group.scale.setScalar(size*.78);
+    var label=_live.sprites[cs];
+    if(label) label.position.set(p.x+plane.rightX*size*.5,p.y,p.z+plane.rightZ*size*.5);
+  }
+}
+function setTerrainScale(scale){
+  var sc=_live.scene, factor=scale/_liveHeightScale;
+  _liveHeightScale=scale;
+  _$('skyScale').textContent=scale+'×';
+  try{localStorage.setItem('live3dTerrainScale',String(scale));}catch(e){}
+  _bgScenes.forEach(function(entry){
+    var geo=entry.geo3d;
+    if(!geo || !geo.userData.elevations) return;
+    var pos=geo.attributes.position, heights=geo.userData.elevations;
+    for(var i=0;i<pos.count;i++) pos.setY(i,heights[i]*scale+6);
+    pos.needsUpdate=true;
+    geo.computeVertexNormals();
+    geo.computeBoundingSphere();
+    geo.computeBoundingBox();
+  });
+  _bgRefreshGrounded();
+  if(sc.mode==='gl'){
+    var target=sc.controls.target;
+    sc.camera.position.y+=target.y*(factor-1);
+    target.y*=factor;
+    sc.controls.update();
+    if(sc.airspaceGrp.updateHeight) sc.airspaceGrp.updateHeight();
+    if(sc.cloud) sc.cloud.children.forEach(function(m){m.position.y=m.userData.altitude*scale;});
+    Object.keys(_live.trails).forEach(function(cs){
+      var tr=_live.trails[cs];
+      if(tr.hist) _freezeTrail(tr);
+      else tr.dirty=true;
+    });
+    applyLiveGL();
+    if(_live.radarHidden) _liveObjectsVisible(false);
+  }else{
+    sc.view.cy*=factor;
+    sc._staticKey=sc._lastKey=null;
+  }
+}
 window.skyView=function(action){
   var sc=_live.scene;
   if(!sc) return;
@@ -11224,12 +11316,8 @@ window.skyView=function(action){
     _bgApplyAll();
     return;
   }
-  if(action==='size'){
-    skyScale=skyScale===1?1.5:skyScale===1.5?2:skyScale===2?3:1;
-    _$('skyScale').textContent=skyScale+'×';
-    sc.planeSize=sc.ground*.009*skyScale;
-    if(gl && !_live.radarHidden) applyLiveGL();
-    _live.seq++;
+  if(action==='terrain'){
+    setTerrainScale(_liveHeightScale%3+1);
     return;
   }
   var t=gl?ctl.target:null;
@@ -11241,7 +11329,7 @@ window.skyView=function(action){
   if(action==='top') pitch=Math.PI/2-.001;
   if(action==='oblique') pitch=.55;
   if(action==='all'){
-    x=z=az=0;y=_liveBox.altMax*VERT_EXAG*.35;pitch=1.45;
+    x=z=az=0;y=_liveBox.altMax*_liveHeightScale*.35;pitch=1.45;
     dist=sc.ground*.78*Math.max(1,innerHeight/innerWidth);
   }
   if(action==='focus'){
@@ -11253,7 +11341,8 @@ window.skyView=function(action){
       skyTimeout=setTimeout(function(){_$('skyNotice').textContent='';},2800);
       return;
     }
-    x=(f.lon-sc.lon0)*sc.mLon;z=-(f.lat-sc.lat0)*sc.mLat;y=Math.max(f.alt*VERT_EXAG,60);
+    f=f.visual||f;
+    x=(f.lon-sc.lon0)*sc.mLon;z=-(f.lat-sc.lat0)*sc.mLat;y=f.alt*_liveHeightScale;
     pitch=.41;az=-f.hd*Math.PI/180+2.32;dist=sc.planeSize*4;
     _$('skyNotice').textContent='';
   }
@@ -11262,6 +11351,7 @@ window.skyView=function(action){
     sc.camera.position.set(x+dist*Math.cos(pitch)*Math.sin(az),y+dist*Math.sin(pitch),z+dist*Math.cos(pitch)*Math.cos(az));
     ctl.update();
   }else{
+    dist=Math.max(dist,liveMinDistance(sc.dims.h));
     Object.assign(v,{tx:x,cy:y,tz:z,dist:dist,yaw:-az,pitch:pitch});
     sc._staticKey=null;sc._lastKey=null;
   }
@@ -11311,6 +11401,7 @@ function _liveObjectsVisible(v) {
 function _hideLiveObjects() {
   if (_live.radarHidden) return;           // 已隐藏：避免回放推送时每帧重复触发兼容模式重绘
   _live.radarHidden = true;
+  if(_live.scene) _live.scene.motionMode=null;
   _liveObjectsVisible(false);
 }
 // 2D 雷达开关变化 / 打开 3D 时同步（可见性 + 3D 取数定时器）
@@ -11370,8 +11461,12 @@ window.closeLive3D = function() {
 
 // ══════════ v3.7.33 KML 徒步轨迹（项目 trails/ 目录）══════════
 // 需求：3D 页左上角图标按钮打开浮框，列出 trails/*.kml，勾选即在地图显示/隐藏轨迹。
-// 高度按地形放大系数 _kmlExag（与 DEM 顶点同一系数）显示，贴着山体起伏；文件不分发、只在浏览器内解析。
-var _kmlExag = 3;                              // 地形高度放大系数，由 _addPrdGeoLayer 从 prd_terrain.json 注入
+// 高度按地形放大系数 _liveHeightScale（与 DEM 顶点同一系数）显示，贴着山体起伏；文件不分发、只在浏览器内解析。
+var _liveHeightScale=3;
+try{
+  var savedTerrain=Number(localStorage.getItem('live3dTerrainScale'));
+  if([1,2,3].indexOf(savedTerrain)>=0) _liveHeightScale=savedTerrain;
+}catch(e){}
 var _KML_ON_KEY = 'live3dKmlOn';               // localStorage：{文件名: true}
 var _KML_COLORS = ['#f472b6','#a3e635','#fbbf24','#38bdf8','#c084fc','#fb923c','#4ade80','#f87171','#22d3ee','#facc15'];
 var _KML_LOCAL_PREFIX = '本机:';                // v3.7.38 本机导入文件的内部名前缀：与 trails/ 服务端文件区分，且不持久化
@@ -11432,7 +11527,7 @@ function _kmlFocus(name) {
   var B = d.bounds;
   var cLon = (B.lonMin + B.lonMax) / 2, cLat = (B.latMin + B.latMax) / 2;
   var cx = (cLon - sc.lon0) * sc.mLon, cz = -(cLat - sc.lat0) * sc.mLat;
-  var cy = ((B.altMin + B.altMax) / 2) * _kmlExag + 8;
+  var cy = ((B.altMin + B.altMax) / 2) * _liveHeightScale + 8;
   var spanX = (B.lonMax - B.lonMin) * sc.mLon, spanZ = (B.latMax - B.latMin) * sc.mLat;
   var span = Math.max(spanX, spanZ, 400);
   if (sc.mode === 'gl') {
@@ -11446,7 +11541,7 @@ function _kmlFocus(name) {
     ctl.update();
   } else if (sc.view) {
     sc.view.tx = cx; sc.view.tz = cz;
-    sc.view.dist = Math.max(span * 2.4, 900);
+    sc.view.dist = Math.max(span * 2.4, liveMinDistance(sc.dims.h));
     sc._lastKey = null; sc._staticKey = null;
   }
 }
@@ -11660,7 +11755,7 @@ function _kmlRebuild() {
           var p = pts[i];
           v.push(new THREE.Vector3(
             (p.lon - sc.lon0) * sc.mLon,
-            p.alt * _kmlExag + 8,              // +8 略抬离地形表面，避免被 DEM 咬线；系数与地形顶点一致
+            p.alt * _liveHeightScale + 8,              // +8 略抬离地形表面，避免被 DEM 咬线；系数与地形顶点一致
             -(p.lat - sc.lat0) * sc.mLat));
         }
         if (v.length < 2) continue;
@@ -11745,7 +11840,7 @@ function _restoreLiveViewSW(view, ground) {
   if (!o) return false;
   view.yaw = _numOr(o.yaw, view.yaw);
   view.pitch = Math.max(-0.05, Math.min(1.45, _numOr(o.pitch, view.pitch)));
-  view.dist = Math.max(ground * 0.15, Math.min(ground * 4, _numOr(o.dist, view.dist)));
+  view.dist = Math.max(liveMinDistance(innerHeight), Math.min(ground * 4, _numOr(o.dist, view.dist)));
   view.tx = Math.max(-ground, Math.min(ground, _numOr(o.tx, 0)));
   view.tz = Math.max(-ground, Math.min(ground, _numOr(o.tz, 0)));
   var cy = _numOr(o.cy, view.cy);
@@ -11755,10 +11850,21 @@ function _restoreLiveViewSW(view, ground) {
 
 function liveFetch() {
   // v3.5.0 回放模式：直接吃 2D 回放引擎的每帧数据（updateReplayFrame → window._radarTracks），无需请求
+  var owner=_live.scene;
+  if(!owner) return;
+  var requestId=owner.requestId=(owner.requestId||0)+1;
   if (window._replayActive) { liveApply(window._radarTracks || []); return; }
   fetch('/api/radar_tracks')
-    .then(function(r) { return r.json(); })
-    .then(liveApply)
+    .then(function(response){
+      if(!response.ok) throw new Error('HTTP '+response.status);
+      return response.json();
+    })
+    .then(function(data){
+      if(owner!==_live.scene || window._replayActive || requestId<=(owner.appliedId||0)) return;
+      if(!Array.isArray(data)) throw new Error('Invalid radar data');
+      owner.appliedId=requestId;
+      liveApply(data);
+    })
     .catch(function(e) {   // v3.6.13 取数失败上屏（限流 60s 一次）：数据停更时用户能看到原因，而不是无声冻结
       var now = Date.now();
       if (!window._live3dActive || (now - (_live.lastFetchErrTs || 0)) < 60000) return;
@@ -11768,6 +11874,111 @@ function liveFetch() {
 }
 
 // v3.5.0 统一入口：实时与回放共用同一套筛选/会话轨迹/渲染管线
+// 只在相邻观测之间插值，不修改航迹原始点，也不预测未来位置。
+function sampleMotion(f, now) {
+  var a=f.motion, v=f.visual;
+  if(!a) return;
+  while(a.next && now>=a.start+a.duration) a=f.motion=a.next;
+  var target=a.target;
+  var u=Math.max(0,Math.min(1,(now-a.start)/a.duration));
+  v.lon=a.lon+(target.lon-a.lon)*u;
+  v.lat=a.lat+(target.lat-a.lat)*u;
+  v.alt=a.alt+(target.alt-a.alt)*u;
+  v.hd=a.hd+_liveHdDelta(a.hd,target.hd)*u;
+  v.pitch=a.pitch+(target.pitch-a.pitch)*u;
+  v.roll=a.roll+(target.roll-a.roll)*u;
+  if(u===1) f.motion=null;
+}
+// 历史点已知，直接按回放时刻采样，无需实时模式的播放缓冲。
+function sampleReplayPosition(sc,path,ms,v) {
+  var pts=path.points, i=path.index;
+  while(i+1<pts.length && pts[i+1].timeMs<=ms) i++;
+  var a=pts[i], b=pts[i+1];
+  v.lon=+a.ln; v.lat=+a.lt; v.alt=+a.fl; v.hd=+a.hd||0;
+  if(!b || b.lt==null || b.ln==null || b.fl==null) return;
+  var dt=b.timeMs-a.timeMs;
+  if(dt<=0 || dt>10000 || Math.abs(b.fl-a.fl)>1000) return;
+  var dx=b.ln-a.ln, dy=b.lt-a.lt;
+  if(!(Math.hypot(dx*sc.mLon,dy*sc.mLat)<=Math.max(3000,dt*.5))) return;
+  var u=Math.max(0,Math.min(1,(ms-a.timeMs)/dt));
+  v.lon+=dx*u; v.lat+=dy*u; v.alt+=(b.fl-a.fl)*u;
+  if(b.hd!=null) v.hd+=_liveHdDelta(v.hd,+b.hd)*u;
+}
+function prepareMotion(sc,list,mode,now) {
+  var elapsed=now-sc.motionTime;
+  var continuous=sc.motionMode===mode && elapsed>=0 && elapsed<6000;
+  var next=Object.create(null);
+  list.forEach(function(f){
+    if(f.replayPath) sampleReplayPosition(sc,f.replayPath,window._replayClockMs,f);
+    var old=continuous && sc.motionFlights[f.cs];
+    var att=sc.mode==='gl'?_liveAttitude(f.cs,f):{pitch:0,roll:0};
+    f.pitch=att.pitch; f.roll=att.roll;
+    f.visual={lon:+f.lon,lat:+f.lat,alt:+f.alt,hd:+f.hd,pitch:f.pitch,roll:f.roll};
+    next[f.cs]=f;
+    f.pointTime=now;
+    f.period=4000;
+    if(mode==='replay' || !old || f.cs==='----') return;
+    var distance=Math.hypot((f.lon-old.lon)*sc.mLon,(f.lat-old.lat)*sc.mLat);
+    if(distance>Math.max(3000,elapsed*.5) || Math.abs(f.alt-old.alt)>1000) return;
+    sampleMotion(old,now);
+    if(!distance && f.alt===old.alt){
+      f.visual=old.visual; f.motion=old.motion;
+      f.pointTime=old.pointTime; f.period=old.period;
+      return;
+    }
+    // 按有效换点计时。地速为 km/h，水平距离为米，耗时为毫秒。
+    var dt=now-old.pointTime;
+    if(dt>12000) return;
+    var speed=old.spd && f.spd ? (old.spd+f.spd)/2 : old.spd || f.spd;
+    var travel=speed && distance ? distance*3600/speed : dt;
+    var estimate=travel>=dt*.45 && travel<=dt*2.2 ? .9*travel+.1*dt : dt;
+    f.period=Math.max(500,Math.min(8000,.7*old.period+.3*estimate));
+    // 保留转弯点，逐步校正缓冲长度，避免轮询抖动或长期积压。
+    var tail=old.motion;
+    while(tail && tail.next) tail=tail.next;
+    var queued=tail ? tail.start+tail.duration-now : 0;
+    var reserve=Math.min(2800,f.period*.75);
+    var nominal=.65*f.period+.35*estimate;
+    var duration=Math.max(100,Math.min(10000,nominal+.85*(reserve-queued)));
+    var segment=Object.assign({},tail ? tail.target : old.visual,{
+      start:tail ? tail.start+tail.duration : now,duration:duration,target:f.visual
+    });
+    if(tail) tail.next=segment;
+    f.motion=tail ? old.motion : segment;
+    f.visual=old.visual;
+    sampleMotion(f,now);
+  });
+  sc.motionFlights=next; sc.motionMode=mode; sc.motionTime=now;
+}
+function advanceMotion(sc,now){
+  if(_live.radarHidden) return;
+  var replayMs=window._replayActive ? window._replayRenderTime(now) : null;
+  for(var i=0;i<_live.flights.length;i++){
+    var f=_live.flights[i];
+    if(f.replayPath && replayMs!=null) sampleReplayPosition(sc,f.replayPath,replayMs,f.visual);
+    else if(!f.motion && !f.redrawMotion) continue;
+    f.redrawMotion=false;
+    sampleMotion(f,now);
+    if(sc.mode==='sw'){sc._lastKey=null;continue;}
+    var plane=_live.planes[f.cs], v=f.visual;
+    if(!plane) continue;
+    var hd=v.hd*Math.PI/180;
+    plane.rightX=Math.cos(hd); plane.rightZ=Math.sin(hd);
+    plane.grp.rotation.set(v.pitch,-hd,v.roll);
+    var pos=plane.grp.position;
+    pos.set((v.lon-sc.lon0)*sc.mLon,v.alt*_liveHeightScale,-(v.lat-sc.lat0)*sc.mLat);
+    var tr=_live.trails[f.cs];
+    if(!tr || tr.hist || !tr.gline || !tr.gn) continue;
+    var attr=tr.gline.geometry.attributes.position;
+    attr.setXYZ(tr.gn-1,pos.x,pos.y,pos.z);
+    // 完整重建时保留整个缓冲区上传，其余帧仅更新末点。
+    if(attr.updateRange && attr.updateRange.count===-1){
+      attr.updateRange.offset=(tr.gn-1)*3;
+      attr.updateRange.count=3;
+    }
+    attr.needsUpdate=true;
+  }
+}
 function liveApply(data) {
       if (!window._live3dActive) return;
       // v3.6.7 2D 雷达页「雷达」关闭时：3D 无航迹（隐藏已有对象，不累积新点）
@@ -11794,12 +12005,15 @@ function liveApply(data) {
         if (!(la > B.latMin && la < B.latMax && lo > B.lonMin && lo < B.lonMax && al > B.altMin && al < B.altMax)) continue;
         // v3.7.30 速度 <170km/h 视为地面滑行：3D 视图不显示该航空器（仅作用于 3D 数据管线，2D 雷达页不受影响）
         var spdV = parseFloat(t.speed);
-        if (isFinite(spdV) && spdV < HIDE_BELOW_SPEED) continue;
+        if (!t.heli && isFinite(spdV) && spdV < HIDE_BELOW_SPEED) continue;
         // v3.7.5 标牌第二行需要 CFL 与升降趋势；回放数据同样带这两个字段，缺失时兜底 0 / 空
         list.push({ cs: t.callsign || '----', lat: la, lon: lo, alt: al, hd: t.heading || 0,
+                    replayPath: mode==='replay' ? t.replayPath : null,
+                    heli: t.heli,
                     cfl: t.cfl || 0, trend: t.level_trend || '', spd: isFinite(spdV) ? spdV : 0,
                     adep: t.adep || '', adest: t.adest || '' });
       }
+      prepareMotion(_live.scene,list,mode,performance.now());
       try { _liveTrailData(list); } catch (e1) { _liveErrShow('_liveTrailData: ' + (e1 && e1.message ? e1.message : e1)); }  // v3.6.13 轨迹出错不阻断航班更新
       skyLast=Date.now();
       _live.flights = list;
@@ -12356,7 +12570,7 @@ function _freezeTrail(tr) {
   for (var i = 0; i < n; i++) {
     var p = tr.pts[i];
     arr[i * 3]     = (p.lon - sc.lon0) * sc.mLon;
-    arr[i * 3 + 1] = Math.max(p.alt * VERT_EXAG, 0);
+    arr[i * 3 + 1] = Math.max(p.alt * _liveHeightScale, 0);
     arr[i * 3 + 2] = -(p.lat - sc.lat0) * sc.mLat;
   }
   var geo = new THREE.BufferGeometry();
@@ -12472,7 +12686,7 @@ function buildLiveScene() {
   var extW = eastX + ghG;
   var cx0 = (eastX - ghG) / 2;
   var maxDim = Math.max(ground, extW);
-  var maxAlt = _liveBox.altMax * VERT_EXAG;
+  var maxAlt = _liveBox.altMax * _liveHeightScale;
 
   var scene = new THREE.Scene();
   scene.background = new THREE.Color(0x0a1628);
@@ -12492,6 +12706,7 @@ function buildLiveScene() {
   box.appendChild(renderer.domElement);
 
   var controls = new THREE.OrbitControls(camera, renderer.domElement);
+  controls.minDistance=liveMinDistance(H,camera);
   controls.enableDamping = true;
   controls.dampingFactor = 0.08;
   controls.target.set(0, maxAlt * 0.35, 0);
@@ -12529,7 +12744,7 @@ function buildLiveScene() {
       var dx = e.clientX - _lblDown.x, dy = e.clientY - _lblDown.y;
       if (dx * dx + dy * dy > 36) return;             // 左键拖动平移，不当作点击
       var cs = _livePickPlane(_live.scene, e.clientX, e.clientY);
-      if (cs) { e.preventDefault(); _liveToggleLabel(cs); }
+      if (cs) { e.preventDefault(); _liveSelectPlane(cs); }
     });
     el.addEventListener('mouseup', function(e) {
       if (e.button === 2) _liveMeasureCursor(false);   // 右键旋转结束后兜底复原箭头
@@ -12659,7 +12874,7 @@ function buildLiveScene() {
     for (i = 0; i < nB; i++) {
       var bx = (_boundary[i][1] - lon0) * M_PER_DEG_LON, bz = -(_boundary[i][0] - lat0) * M_PER_DEG_LAT;
       bPts.push(new THREE.Vector3(bx, BASE_Y, bz));
-      topPts.push(new THREE.Vector3(bx, TMA_TOP_M * VERT_EXAG, bz));
+      topPts.push(new THREE.Vector3(bx, TMA_TOP_M * _liveHeightScale, bz));
     }
     // v3.7.31 底边框细分贴地：原 23 顶点直线会横切地形被覆盖；沿每条边按 ~2km 插值，
     // 地形就绪后逐点采样 DEM 表面高度（抬 5 单位避免 z-fighting），使橙线投影在地形上。
@@ -12701,10 +12916,11 @@ function buildLiveScene() {
     // 高度分层轮廓
     [1 / 3, 2 / 3].forEach(function(frac, fi) {
       var pts = topPts.map(function(v) {
-        return new THREE.Vector3(v.x, TMA_TOP_M * VERT_EXAG * frac + BASE_Y, v.z);
+        return new THREE.Vector3(v.x, TMA_TOP_M * _liveHeightScale * frac + BASE_Y, v.z);
       });
       var ln = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts),
         edgeMat(fi ? 0xffb060 : 0xff9850, 0.20));   // v3.7.3 顶部分层轮廓一并压淡
+      ln.userData.heightFraction=frac;
       ln.renderOrder = EDGE_ORDER - 1; aspGrp.add(ln);
     });
     var lightAz = 315 * Math.PI / 180;
@@ -12715,7 +12931,7 @@ function buildLiveScene() {
       cenZ += -(_boundary[i][0] - lat0) * M_PER_DEG_LAT;
     }
     cenX /= nB; cenZ /= nB;
-    var ty = TMA_TOP_M * VERT_EXAG;
+    var ty = TMA_TOP_M * _liveHeightScale;
     var wallGeos = [];                        // v3.7.31 侧壁几何体收集，地形就绪后贴地更新底边
     for (i = 0; i < nB; i++) {
       var j2 = (i + 1) % nB;
@@ -12738,6 +12954,27 @@ function buildLiveScene() {
       wallGeos.push({ geo: fgeo, i: i, j: j2 });
     }
     // v3.7.31 地形就绪后：底边框/棱线底端/侧壁底边统一贴地，避免被起伏地形覆盖
+    aspGrp.updateHeight=function(){
+      var top=TMA_TOP_M*_liveHeightScale;
+      function setY(geo,start,step,y){
+        var pos=geo.attributes.position;
+        for(var k=start;k<pos.count;k+=step) pos.setY(k,y);
+        pos.needsUpdate=true;
+        geo.computeBoundingSphere();
+      }
+      setY(tLine.geometry,0,1,top);
+      setY(ribGeo,1,2,top);
+      aspGrp.children.forEach(function(obj){
+        var frac=obj.userData.heightFraction;
+        if(frac) setY(obj.geometry,0,1,top*frac+BASE_Y);
+      });
+      wallGeos.forEach(function(wall){
+        var pos=wall.geo.attributes.position;
+        pos.setY(2,top); pos.setY(4,top); pos.setY(5,top);
+        pos.needsUpdate=true;
+        wall.geo.computeBoundingSphere();
+      });
+    };
     _whenPrdReady(function(sampler) {
       var gy, k;
       // ① 细分底边框
@@ -12901,8 +13138,8 @@ function _liveBodyMat(color) {
 // ── v3.7.18 俯仰角跟随爬升梯度 / 转弯坡度 ──
 // 数据来自 /api/radar_tracks：heading(度，0=北)、flight_level(米)、latitude/longitude。
 // 俯仰（本次改动）：每次位置刷新，用相邻两点的 高度差÷水平距离差 得爬升梯度，
-//   机头俯仰 = atan(梯度 × VERT_EXAG)，与该机在场景中的实际爬升轨迹一致
-//   （场景垂直方向已放大 VERT_EXAG 倍，故梯度需同步放大；平飞→0，下降→低头）。
+//   机头俯仰 = atan(梯度 × _liveHeightScale)，与该机在场景中的实际爬升轨迹一致
+//   （场景垂直方向已放大 _liveHeightScale 倍，故梯度需同步放大；平飞→0，下降→低头）。
 //   不再使用固定角度 / 高度段 / 爬升率阈值——全高度范围都跟随真实梯度。
 // 坡度：沿用 v3.7.2 航向变化率校准（0.8°/s + 2° 下限，60° 上限过滤航向跳变/呼号串扰）。
 // 姿态不依赖会话轨迹，未关联飞行计划的航班同样生效。
@@ -12943,7 +13180,7 @@ function _liveAttitude(cs, f) {
     dHd = _liveHdDelta(prev.hd, hd);
     rate = dHd / dt;                            // 度/s，正=航向增大=右转
     // v3.7.18 爬升梯度俯仰：Δ高度 ÷ 水平位移（相邻两次位置更新），
-    //   再乘场景垂直夸大 VERT_EXAG → atan 得到与该机视觉爬升轨迹一致的俯仰角。
+    //   再乘场景垂直夸大 _liveHeightScale → atan 得到与该机视觉爬升轨迹一致的俯仰角。
     //   平飞 Δh≈0 → 0°；下降 Δh<0 → 负角（机头下俯）；任何高度都生效，不再限于起飞段。
     var hasPos = isFinite(lon) && isFinite(lat) && isFinite(prev.lon) && isFinite(prev.lat) &&
                  isFinite(alt) && isFinite(prev.alt);
@@ -12954,7 +13191,7 @@ function _liveAttitude(cs, f) {
       var dLat = (lat - prev.lat) * 110540;
       var dHor = Math.sqrt(dLon * dLon + dLat * dLat);
       if (dHor >= LIVE_PITCH_MIN_D) {
-        var gradient = (alt - prev.alt) * VERT_EXAG / dHor;   // 垂直夸大后的爬升梯度
+        var gradient = (alt - prev.alt) * _liveHeightScale / dHor;   // 垂直夸大后的爬升梯度
         tPitch = Math.atan(gradient) / D2R;                   // 度
         if (tPitch > LIVE_PITCH_MAX) tPitch = LIVE_PITCH_MAX;
         if (tPitch < -LIVE_PITCH_MAX) tPitch = -LIVE_PITCH_MAX;
@@ -12972,16 +13209,54 @@ function _liveAttitude(cs, f) {
   return { pitch: pitch * D2R, roll: roll * D2R };
 }
 
-function _livePlane(cs, sc, color) {
+// 机头朝 -Z。旋翼、尾梁和滑橇合并到同一共享网格。
+var _heliGeo=null;
+function helicopterGeometry(){
+  if(_heliGeo) return _heliGeo;
+  var parts=[];
+  function part(geo,b,x,y,z){parts.push({geo:geo,b:b,x:x,y:y,z:z});}
+  function pod(x,y,z,w,h,d,b){
+    part(new THREE.SphereGeometry(1,18,12).scale(w,h,d),b,x,y,z);
+  }
+  function bar(x,y,z,w,h,d,b,rx,ry){
+    part(new THREE.BoxGeometry(w,h,d).rotateX(rx||0).rotateY(ry||0),b,x,y,z);
+  }
+  pod(0,0,-.082,.11,.104,.238,1.12);
+  pod(0,.023,-.213,.102,.081,.119,.22);
+  bar(0,.04,-.283,.009,.075,.1,1.25,.48);
+  pod(0,.09,-.037,.079,.048,.135,.82);
+  part(new THREE.CylinderGeometry(.015,.048,.414,10).rotateX(1.4),1,0,.036,.256);
+  bar(0,.108,.433,.018,.168,.055,1.2,.38);
+  bar(0,.068,.344,.203,.012,.047,.9);
+  for(var side of [-1,1]){
+    bar(.105*side,-.139,-.08,.014,.014,.356,1);
+    for(var z of [-.178,.028]){
+      part(new THREE.CylinderGeometry(.006,.006,.096,6).rotateZ(side*.52),.8,side*.082,-.102,z);
+    }
+    pod(.102*side,.023,-.087,.011,.049,.058,.24);
+  }
+  part(new THREE.CylinderGeometry(.013,.013,.064,10),.72,0,.152,-.06);
+  pod(0,.187,-.06,.034,.014,.034,1.4);
+  for(var angle of [.48,.48+Math.PI/2]){
+    bar(0,.182,-.06,.032,.009,.852,1.25,0,angle);
+    bar(.022,.133,.438,.008,.015,.154,1.35,angle);
+  }
+  _heliGeo=_mergePlaneParts(parts);
+  parts.forEach(function(p){p.geo.dispose();});
+  return _heliGeo;
+}
+function _livePlane(cs, sc, color, heli) {
   var p = _live.planes[cs];
+  var geometry=heli ? helicopterGeometry() : _liveModelAssets();
   if (p) {                                          // 配色变化（如后获计划关联）：换用缓存材质
+    if(p.mesh.geometry!==geometry) p.mesh.geometry=geometry;
     var want = _liveBodyMat(color);
     if (p.mesh.material !== want) p.mesh.material = want;
     return p;
   }
   var matBody = _liveBodyMat(color);
   var grp = new THREE.Group();
-  var mesh = new THREE.Mesh(_liveModelAssets(), matBody);
+  var mesh = new THREE.Mesh(geometry, matBody);
   grp.add(mesh);
   grp.scale.setScalar(sc.planeSize * 0.65);        // v3.7.2 尺寸缩小一半（原 1.30 → 0.65）
   grp.rotation.order = 'YXZ';                      // v3.7.2 R = Ry(航向)·Rx(俯仰)·Rz(滚转)：
@@ -13003,7 +13278,7 @@ function _liveAltRow(f) {
   var cfl = parseFloat(f && f.cfl);
   if (!isFinite(cfl) || cfl <= 0) cfl = 0;
   var cfl10 = cfl > 0 ? ('0000' + Math.abs(Math.round(cfl / 10))).slice(-4) : '';
-  return alt10 + mark + cfl10;
+  return alt10 + mark + cfl10 + (f && f.heli==='estimated' ? ' H?' : '');
 }
 
 // v3.7.6 清晰度修复：标牌画布改为「逻辑 320×64 + 2 倍超采样 = 实际 640×128」。
@@ -13104,8 +13379,10 @@ function _liveLabelVisible(cs) {
   var v = _live.labelHidden[cs];
   return (v === true) ? false : (v === false) ? true : !!_live.layers.callsign;
 }
-function _liveToggleLabel(cs) {
+function _liveSelectPlane(cs) {
   if (!cs) return;
+  _$('skyCall').value = cs === '----' ? '' : cs;
+  _$('skyNotice').textContent = '';
   // 点击后希望达到的显示状态 = 当前实际可见性的反转（当前可见→想隐藏，当前隐藏→想显示）
   var wantShow = !_liveLabelVisible(cs);
   // labelHidden 以「隐藏」为 true，与 wantShow 语义相反，故取反写入即得到显式态
@@ -13127,8 +13404,9 @@ function _livePickPlaneSW(sc, clientX, clientY) {
   var best = null, bestD = _LIVE_MEASURE_PICK_PX * _LIVE_MEASURE_PICK_PX;
   for (var i = 0; i < _live.flights.length; i++) {
     var f = _live.flights[i];
+    if(f.visual) f=Object.assign({},f,f.visual);
     var px = (f.lon - sc.lon0) * sc.mLon, pz = -(f.lat - sc.lat0) * sc.mLat;
-    var py = Math.max(f.alt * VERT_EXAG, 60);
+    var py = f.alt * _liveHeightScale;
     var p = sc.project(px, py, pz);
     if (!p || !(p.z > 45)) continue;
     var dx = (r.left + p.x) - clientX, dy = (r.top + p.y) - clientY;
@@ -13231,15 +13509,17 @@ function _liveMeasureUpdate(sc, m) {
   m.line.geometry.attributes.position.needsUpdate = true;
   m.label.position.set((A.x + B.x) / 2, (A.y + B.y) / 2 + m.lift, (A.z + B.z) / 2);
   // 水平距离（km）+ 从 A 指向 B 的真方位角（0~360°，正北=0）+ 高度差（m，B 相对 A）
-  var dx = B.x - A.x, dz = B.z - A.z;
+  var fa=_live.byCs[m.a], fb=_live.byCs[m.b];
+  if(!fa || !fb) return;
+  var dx=(fb.lon-fa.lon)*sc.mLon, dz=-(fb.lat-fa.lat)*sc.mLat;
   var km = Math.sqrt(dx * dx + dz * dz) / 1000;
   var brg = ((Math.atan2(dx, -dz) * 180 / Math.PI) + 360) % 360;
-  var fa = null, fb = null;
-  for (var i = 0; i < _live.flights.length; i++) {
-    var f = _live.flights[i];
-    if (f.cs === m.a) fa = f;
-    if (f.cs === m.b) fb = f;
-  }
+
+
+
+
+
+
   var dh = (parseFloat(fb && fb.alt) || 0) - (parseFloat(fa && fa.alt) || 0);
   var sig = km.toFixed(2) + '|' + Math.round(brg) + '|' + Math.round(dh);
   if (sig === m.sig) return;
@@ -13528,7 +13808,8 @@ function _buildLiveCloud(sc, img, geo) {
     });
     var mesh = new THREE.Mesh(g, m);
     mesh.rotation.x = -Math.PI / 2;             // 局部 XY → 世界 XZ；uv.v=0 对应 latMin
-    mesh.position.y = hM * VERT_EXAG;
+    mesh.userData.altitude=hM;
+    mesh.position.y = hM * _liveHeightScale;
     mesh.renderOrder = 4;                      // 地面=1 陆地=2 地形=2.5 空域侧壁=3 云=4 边线=12
     mesh.frustumCulled = false;
     grp.add(mesh);
@@ -13585,15 +13866,16 @@ function _addPrdGeoLayer(scene, ctx, renderer) {
         var geoFlat = (!isFlat && hm) ? geo.clone() : null;
         if (!isFlat && hm) {
           var pos = geo.attributes.position;
-          var exag = Number(meta.terrain_exag || 1);
-          _kmlExag = exag;                       // v3.7.33 KML 轨迹高度放大与地形保持一致
+          var elevations=geo.userData.elevations=new Float32Array(pos.count);
           var range = D.max_m - D.min_m;
           for (var iy = 0; iy <= SEH; iy++) {
             var sy = Math.round(iy / SEH * (hm.h - 1));
             for (var ix = 0; ix <= SEG; ix++) {
               var sx = Math.round(ix / SEG * (hm.w - 1));
               var v = hm.d[(sy * hm.w + sx) * 4] / 255;   // 8bit 灰度高程
-              pos.setY(iy * (SEG + 1) + ix, (D.min_m + v * range) * exag + 6);
+              var index=iy*(SEG+1)+ix;
+              elevations[index]=D.min_m+v*range;
+              pos.setY(index,elevations[index]*_liveHeightScale+6);
             }
           }
           pos.needsUpdate = true;
@@ -13607,7 +13889,7 @@ function _addPrdGeoLayer(scene, ctx, renderer) {
             var sx = Math.max(0, Math.min(hm.w - 1, Math.round(u * (hm.w - 1))));
             var sy = Math.max(0, Math.min(hm.h - 1, Math.round(vv * (hm.h - 1))));
             var g = hm.d[(sy * hm.w + sx) * 4] / 255;
-            return (D.min_m + g * (D.max_m - D.min_m)) * exag + 6;
+            return (D.min_m + g * (D.max_m - D.min_m)) * _liveHeightScale + 6;
           };
           var _cbs = _prdReadyCbs.slice();
           _prdReadyCbs.length = 0;
@@ -13735,7 +14017,7 @@ function _liveDropUpdate(tr, drops, sc) {
   for (var i = 0; i < nD; i++) {
     var dp = drops[i];
     var dX = (dp.lon - sc.lon0) * sc.mLon, dZ = -(dp.lat - sc.lat0) * sc.mLat;
-    var dY = Math.max(dp.alt * VERT_EXAG, 0);
+    var dY = Math.max(dp.alt * _liveHeightScale, 0);
     tr.dArr[i*6]   = dX; tr.dArr[i*6+1] = 0;  tr.dArr[i*6+2] = dZ;
     tr.dArr[i*6+3] = dX; tr.dArr[i*6+4] = dY; tr.dArr[i*6+5] = dZ;
     tr.dDist[i*2]  = 0;  tr.dDist[i*2+1] = dY;   // LineDashedMaterial 逐段累计长度
@@ -13759,20 +14041,20 @@ function applyLiveGL() {
     var color = _liveColor(f.cs, hasPlan);
     var px = (f.lon - sc.lon0) * sc.mLon;
     var pz = -(f.lat - sc.lat0) * sc.mLat;
-    var py = Math.max(f.alt * VERT_EXAG, 60);
+    var py = f.alt * _liveHeightScale;
     var hdR = (f.hd || 0) * Math.PI / 180;
-    var plane = _livePlane(f.cs, sc, color);
+    var plane = _livePlane(f.cs, sc, color, f.heli);
     var lbl = _liveLabel(f.cs, sc, f);               // v3.7.5 第二行需要高度 / 升降 / CFL
     seen[f.cs] = 1;
-    plane.grp.scale.setScalar(sc.planeSize*.78);
+    plane.rightX=Math.cos(hdR); plane.rightZ=Math.sin(hdR);
     plane.grp.position.set(px, py, pz);
     plane.grp.visible = true;                    // v3.6.7 雷达从关到开时恢复显示
     // v3.7.18 航向 + 爬升梯度俯仰（动态，无固定角）+ 左/右转弯坡度
-    var att = _liveAttitude(f.cs, f);
-    plane.grp.rotation.set(att.pitch, -hdR, att.roll);   // 机头指向航向（北=-z，东=+x）
-    // 标牌置于右翼外侧：世界偏移随航向旋转，字号屏幕恒定；随模型缩小同步减半
-    var off = sc.planeSize * 0.50;
-    lbl.position.set(px + Math.cos(hdR) * off, py, pz + Math.sin(hdR) * off);
+    f.redrawMotion=true;
+    plane.grp.rotation.set(f.pitch, -hdR, f.roll);   // 机头指向航向（北=-z，东=+x）
+
+
+
     lbl.visible = _liveLabelVisible(f.cs);   // v3.7.21 图层总开关为默认值，单航班左键显式态覆盖它
 
     // v3.3.1 会话轨迹 + 每分钟垂线（仅关联计划航班）
@@ -13823,11 +14105,16 @@ function applyLiveGL() {
         for (var rI = 0; rI < dpts.length; rI++) {
           var rp = dpts[rI];
           tr.arr[rI*3] = (rp.lon - sc.lon0) * sc.mLon;
-          tr.arr[rI*3+1] = Math.max(rp.alt * VERT_EXAG, 0);
+          tr.arr[rI*3+1] = Math.max(rp.alt * _liveHeightScale, 0);
           tr.arr[rI*3+2] = -(rp.lat - sc.lat0) * sc.mLat;
         }
         tr.gn = dpts.length; tr.gStart = dstart; tr.dirty = false;
-        tr.gline.geometry.attributes.position.needsUpdate = true;
+        var attribute=tr.gline.geometry.attributes.position;
+        if(attribute.updateRange){
+          attribute.updateRange.offset=0;
+          attribute.updateRange.count=3*tr.gn;
+        }
+        attribute.needsUpdate=true;
         tr.gline.geometry.setDrawRange(0, tr.gn);
         _liveTrailColors(tr);                      // v3.7.0 全量重算尾迹亮度（尾段更亮，形成方向感）
       }
@@ -13902,7 +14189,7 @@ function buildLiveSW() {
   var sctx = staticCv.getContext('2d');
   var dims = { w: W, h: H };
 
-  var view = { yaw: 0, pitch: 1.45, dist: Math.max(span * 1.55, 3500), cy: 6000 * VERT_EXAG * 0.35, tx: 0, tz: 0 };
+  var view = { yaw: 0, pitch: 1.45, dist: Math.max(span * 1.55, 3500), cy: 6000 * _liveHeightScale * 0.35, tx: 0, tz: 0 };
   _restoreLiveViewSW(view, ground);        // v3.6.8 恢复上次退出时的视角（yaw/pitch/dist/中心）
 
   function project(x, y, z) {
@@ -13935,7 +14222,7 @@ function buildLiveSW() {
     var dx = e.clientX - _swLblDown.x, dy = e.clientY - _swLblDown.y;
     if (dx * dx + dy * dy > 36) return;
     var cs = _livePickPlaneSW(_live.scene, e.clientX, e.clientY);
-    if (cs) { e.preventDefault(); _liveToggleLabel(cs); }
+    if (cs) { e.preventDefault(); _liveSelectPlane(cs); }
   }
   function onMove(e) {
     if (!drag) return;
@@ -13957,7 +14244,7 @@ function buildLiveSW() {
   function onUp() { drag = null; canvas.style.cursor = 'grab'; }
   function onWheel(e) {
     view.dist *= (e.deltaY > 0 ? 1.12 : 0.89);
-    view.dist = Math.max(ground * 0.15, Math.min(ground * 4, view.dist));
+    view.dist = Math.max(liveMinDistance(dims.h), Math.min(ground * 4, view.dist));
     e.preventDefault();
   }
   canvas.addEventListener('pointerdown', onLblDown);
@@ -14043,7 +14330,7 @@ function drawLiveSW() {
         var kseg = kd.segs[ksi], kv = [];
         for (var kpi = 0; kpi < kseg.length; kpi++) {
           var kp = kseg[kpi];
-          kv.push({ x: (kp.lon - sc.lon0) * sc.mLon, y: kp.alt * _kmlExag + 8, z: -(kp.lat - sc.lat0) * sc.mLat });
+          kv.push({ x: (kp.lon - sc.lon0) * sc.mLon, y: kp.alt * _liveHeightScale + 8, z: -(kp.lat - sc.lat0) * sc.mLat });
         }
         var kStroke = clipStroke3(project, kv, false, 120);
         for (var kli = 0; kli < kStroke.length; kli++) {
@@ -14093,10 +14380,15 @@ function drawLiveSW() {
     var tp3 = [];
     for (var ti = 0; ti < ptsS.length; ti += stepS) {
       var tp = ptsS[ti];
-      tp3.push({ x: (tp.lon - sc.lon0) * sc.mLon, y: Math.max(tp.alt * VERT_EXAG, 0), z: -(tp.lat - sc.lat0) * sc.mLat });
+      tp3.push({ x: (tp.lon - sc.lon0) * sc.mLon, y: Math.max(tp.alt * _liveHeightScale, 0), z: -(tp.lat - sc.lat0) * sc.mLat });
     }
     var tl = ptsS[ptsS.length - 1];
-    if ((ptsS.length - 1) % stepS !== 0) tp3.push({ x: (tl.lon - sc.lon0) * sc.mLon, y: Math.max(tl.alt * VERT_EXAG, 0), z: -(tl.lat - sc.lat0) * sc.mLat });
+    if ((ptsS.length - 1) % stepS !== 0) tp3.push({ x: (tl.lon - sc.lon0) * sc.mLon, y: Math.max(tl.alt * _liveHeightScale, 0), z: -(tl.lat - sc.lat0) * sc.mLat });
+    var moving=_live.byCs[csK];
+    if(!trS.hist && moving && moving.visual){
+      var tip=moving.visual;
+      tp3[tp3.length-1]={x:(tip.lon-sc.lon0)*sc.mLon,y:tip.alt*_liveHeightScale,z:-(tip.lat-sc.lat0)*sc.mLat};
+    }
     var tSegs = clipStroke3(project, tp3, false, 120);
     ctx.strokeStyle = colorS; ctx.lineWidth = 2;
     for (var ts2 = 0; ts2 < tSegs.length; ts2++) {
@@ -14116,7 +14408,7 @@ function drawLiveSW() {
         var dpS = dropsS[dS];
         var vSegs = clipStroke3(project,
           [{ x: (dpS.lon - sc.lon0) * sc.mLon, y: 0, z: -(dpS.lat - sc.lat0) * sc.mLat },
-           { x: (dpS.lon - sc.lon0) * sc.mLon, y: Math.max(dpS.alt * VERT_EXAG, 0), z: -(dpS.lat - sc.lat0) * sc.mLat }],
+           { x: (dpS.lon - sc.lon0) * sc.mLon, y: Math.max(dpS.alt * _liveHeightScale, 0), z: -(dpS.lat - sc.lat0) * sc.mLat }],
           false, 120);
         for (var vS = 0; vS < vSegs.length; vS++) {
           ctx.beginPath();
@@ -14133,20 +14425,21 @@ function drawLiveSW() {
   // 动态层：航空器（plane.png 按航向旋转 + 透视变形）+ 呼号
   for (var i = 0; i < _live.flights.length; i++) {
     var f = _live.flights[i];
+    if(f.visual) f=Object.assign({},f,f.visual);
     var px = (f.lon - sc.lon0) * sc.mLon, pz = -(f.lat - sc.lat0) * sc.mLat;
-    var py = Math.max(f.alt * VERT_EXAG, 60);
+    var py = f.alt * _liveHeightScale;
     var p = project(px, py, pz);
     if (p.z <= 45) continue;
     var color = _liveColor(f.cs, !!(f.adep || f.adest));
     var hdR = (f.hd || 0) * Math.PI / 180;
     var fwdX = Math.sin(hdR), fwdZ = -Math.cos(hdR);       // 航向：北=-z，东=+x
     var rgtX = Math.cos(hdR), rgtZ = Math.sin(hdR);        // 右翼方向（垂于航向）
-    var half = (sc.planeSize || sc.ground * 0.009) / 2;
+    var half=sc.planeSize*liveSymbolFactor(p.z,liveMinDistance(sc.dims.h),view.dist)/2;
     // v3.4.5 垂直尾翼：后缘竖直(垂直机身纵轴)+更矮——后端=机尾(1.0), 翼尖正上方于机尾, 前端0.45, 高0.26半翼展
     var pA = project(px - fwdX * half * 1.0, py, pz - fwdZ * half * 1.0);                    // 翼根后端(机尾)
     var pB = project(px - fwdX * half * 1.0, py + half * 0.26, pz - fwdZ * half * 1.0);      // 翼尖：与翼根后端同轴位(后缘垂直)
     var pC = project(px - fwdX * half * 0.45, py, pz - fwdZ * half * 0.45);                  // 翼根前端
-    if (pA.z > 45 && pB.z > 45 && pC.z > 45) {
+    if (!f.heli && pA.z > 45 && pB.z > 45 && pC.z > 45) {
       ctx.beginPath();
       ctx.moveTo(pA.x, pA.y); ctx.lineTo(pB.x, pB.y); ctx.lineTo(pC.x, pC.y);
       ctx.closePath();
@@ -14156,7 +14449,17 @@ function drawLiveSW() {
     var pR = project(px + rgtX * half, py, pz + rgtZ * half);   // 右翼方向的屏幕矢量
     var img = _liveTintImg(color);
     var lx = p.x, ly = p.y;
-    if (img && pF.z > 45 && pR.z > 45) {
+    if (f.heli && pF.z > 45 && pR.z > 45) {
+      ctx.save();
+      ctx.setTransform(pR.x-p.x,pR.y-p.y,p.x-pF.x,p.y-pF.y,p.x,p.y);
+      ctx.fillStyle=color;
+      ctx.beginPath(); ctx.ellipse(0,-.1,.14,.29,0,0,2*Math.PI); ctx.fill();
+      ctx.fillRect(-.025,0,.05,.57); ctx.fillRect(-.115,.45,.23,.026);
+      ctx.translate(0,-.08); ctx.rotate(.5);
+      ctx.fillRect(-.54,-.019,1.08,.038); ctx.fillRect(-.019,-.54,.038,1.08);
+      ctx.restore();
+      lx+=12;
+    } else if (img && pF.z > 45 && pR.z > 45) {
       // 用"机头/右翼"两条世界矢量作 2D 仿射基：视角俯仰造成的透视压缩与远近缩放由 project 自动给出
       var IMG = 64;
       ctx.save();
@@ -14196,14 +14499,17 @@ function startLiveLoop() {
     var dt = (now - last) / 1000;
     last = now;
     try {                                        // v3.6.13 单帧渲染异常不再让画面静默冻结
+    advanceMotion(sc,performance.now());
     if (sc.mode === 'gl') {
       sc.controls.update();
+      updateLiveSymbols(sc);
       _adaptiveFrame(sc, dt);                  // v3.7.1 与回放视图同一套自适应策略
       _liveMeasureFrame(sc);                   // v3.7.13 机间测距线/标牌跟随两机
       sc.renderer.render(sc.scene, sc.camera);
     } else {
       drawLiveSW();
     }
+    updateLiveScale(sc);
     var dialAngle=sc.mode==='gl'?sc.controls.getAzimuthalAngle():-sc.view.yaw;
     if(dialAngle!==sc._dialAngle){
       _$('skyDial').style.transform='rotate('+dialAngle+'rad)';
@@ -14221,10 +14527,13 @@ function _onLiveResize() {
     sc.camera.aspect = box.clientWidth / box.clientHeight;
     sc.camera.updateProjectionMatrix();
     sc.renderer.setSize(box.clientWidth, box.clientHeight);
+    sc.controls.minDistance=liveMinDistance(box.clientHeight,sc.camera);
+    sc.controls.update();
   } else {
     sc.W = box.clientWidth || window.innerWidth; sc.H = box.clientHeight || window.innerHeight;
     sc.canvas.width = sc.W; sc.canvas.height = sc.H;
     if (sc.dims) { sc.dims.w = sc.W; sc.dims.h = sc.H; }
+    sc.view.dist=Math.max(sc.view.dist,liveMinDistance(sc.H));
     if (sc.staticCv) {
       sc.staticCv.width = sc.W; sc.staticCv.height = sc.H;
       sc._staticKey = null; sc._lastKey = null;

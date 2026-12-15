@@ -16,6 +16,7 @@ from .xlsx_writer import make_xlsx
 
 from .config import AppConfig
 from .database import Database
+from .helicopters import classify_tracks
 from .fdr_store import FDRStore
 from .models import FlightPlan
 from . import paths
@@ -402,7 +403,7 @@ def create_app(config: AppConfig, db: Database, fdr_store: FDRStore | None = Non
         """返回当前 FDR 航迹列表（含位置）"""
         if fdr_store is None:
             return jsonify([])
-        return jsonify(fdr_store.get_tracks())
+        return jsonify(classify_tracks(db, fdr_store.get_tracks()))
 
     @app.route("/api/flight_info")
     def api_flight_info():
@@ -477,7 +478,7 @@ def create_app(config: AppConfig, db: Database, fdr_store: FDRStore | None = Non
         callsign = _req_str("callsign")
         if not ts_from or not ts_to:
             return jsonify({"error": "from and to required"}), 400
-        return jsonify(radar_history_store.query(ts_from, ts_to, callsign))
+        return jsonify(classify_tracks(db, radar_history_store.query(ts_from, ts_to, callsign), history=True))
 
     @app.route("/api/radar_time_range")
     def api_radar_time_range():

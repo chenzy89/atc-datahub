@@ -22,6 +22,7 @@ import math
 import re
 import threading
 import time
+from .helicopters import slow_since
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Optional
@@ -96,6 +97,7 @@ class FDRRecord:
     cfl: float = 0.0               # CFL 许可高度（米），来自 CAT062 计划块
     trail: list[tuple[float, float]] = field(default_factory=list)  # 历史尾迹 [(lat,lon),...]
     last_update: float = 0.0  # time.monotonic()
+    low_slow_since: float | None = None
     _last_trail_time: float = 0.0  # 上次添加尾迹时间
 
     # ── 终端区检测状态 ──────────────────────────────────
@@ -457,6 +459,7 @@ class FDRStore:
 
             rec.callsign = callsign
             rec.ssr = ssr
+            previous = rec.last_update
             rec.last_update = now
 
             # 位置信息
@@ -477,6 +480,7 @@ class FDRStore:
             eff_fl = rec.qnh_height if (rec.qnh_applied and rec.qnh_height >= 0) else new_fl
 
             rec.speed = parsed.get("speed", 0.0)
+            rec.low_slow_since = slow_since(rec.low_slow_since, previous, now, eff_fl, parsed.get("speed"))
 
             # CFL 许可高度（米）：雷达有值才覆盖（保留最后已知值）
             cfl_v = parsed.get("cfl", 0.0)
@@ -754,6 +758,7 @@ class FDRStore:
                     "heading": rec.heading,
                     "flight_level": disp_fl,
                     "speed": rec.speed,
+                    "slow_seconds": rec.last_update - rec.low_slow_since if rec.low_slow_since is not None else 0,
                     "level_trend": level_trend,
                     "trail": rec.trail[-5:],
                     "adep": rec.adep,
