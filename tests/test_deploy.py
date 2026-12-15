@@ -11,6 +11,20 @@ from scripts import deploy
 
 
 class Deployment(unittest.TestCase):
+    def test_backup_modes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp) / "app"
+            for action in ("apply", "full", "rollback"):
+                if action == "rollback":
+                    (Path(tmp) / "app.backup-v4.2.0").mkdir()
+                backup = Mock()
+                with patch.multiple(deploy, APP=app, show_space=Mock(), needs_snapshot=lambda: False,
+                                    verify=lambda: "v4.2.0", install=Mock(), run=Mock(), page=Mock(),
+                                    process=lambda: 123, backup=backup, stop=Mock(), start=Mock()), \
+                        patch("builtins.input", return_value="YES"):
+                    deploy.deploy(action)
+                backup.assert_called_once_with(action != "apply")
+
     def test_snapshot_policy(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(deploy, "HERE", Path(tmp)):
             path = Path(tmp) / "manifest.json"

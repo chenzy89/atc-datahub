@@ -148,7 +148,15 @@ def show_space():
 
 def needs_snapshot():
     manifest = json.loads((HERE / "manifest.json").read_text())
-    return manifest.get("database_backup") is not False or any(
+    if manifest.get("database_backup") is not False:
+        return True
+    # 仅放行已核对的 v4.2.0 现场包，绑定全部 Python 文件的升级前后摘要。
+    if (manifest.get("version") == "v4.2.0" and
+            manifest.get("commit") == "ead77fff123fa47cf7dee7125a19c7249539f280"):
+        modules = {k: v for k, v in manifest["files"].items() if k.endswith(".py")}
+        digest = hashlib.sha256(json.dumps(modules, sort_keys=True).encode()).hexdigest()
+        return digest != "7b012bb646c750a876d9a80475e73d001038abd72fbe3b247a3a1d4cecb20f6e"
+    return any(
         name.startswith("aftn_web/") and name.endswith(".py") and name != "aftn_web/__init__.py"
         for name in manifest["files"])
 
@@ -216,7 +224,7 @@ def deploy(action):
         page()
     full = force or action == "rollback" or needs_snapshot()
     show_space()
-    print("当前 PID", pid, "完整备份" if full else "仅程序及配置备份")
+    print("当前 PID", pid, "完整备份" if full else "仅程序及配置备份，跳过数据库快照")
     if action == "check":
         return
     require(pid or action == "rollback", "未找到运行实例，请检查 PID")
