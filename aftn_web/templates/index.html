@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ATC综合数据中心 v4.2.0</title>
+<title>ATC综合数据中心 v4.2.1</title>
 <style>
 /* ══════════════════════════════════════════════
    Dark Professional Theme
@@ -660,7 +660,7 @@ canvas#radarMap {
 
 <div class="header">
   <h1>🛩 ATC综合数据中心</h1>
-  <span class="badge">v4.2.0</span> <a href="/operations" target="_blank" rel="noopener" style="color:inherit">运行日报</a>
+  <span class="badge">v4.2.1</span> <a href="/operations" target="_blank" rel="noopener" style="color:inherit">运行日报</a>
   <button class="ai-gear-btn" onclick="openAiConfig()" title="AI 工具配置（API Keys）">⚙️</button>
 </div>
 
@@ -909,8 +909,8 @@ canvas#radarMap {
 @media(max-height:440px){ #live3dFullscreen .skyDock{max-height:calc(100vh - 80px);overflow:auto}}
 </style>
 <form id="skyFocus" class="l3dChip" onsubmit="skyView('focus');return false">
-  <input id="skyCall" maxlength="16" autocomplete="off" placeholder="输入呼号" aria-label="定位当前航班">
-  <button type="submit">定位</button>
+  <input id="skyCall" maxlength="16" autocomplete="off" placeholder="输入呼号" aria-label="跟踪航班呼号" oninput="refreshTrackButton()">
+  <button id="skyTrack" type="submit">跟踪</button>
 </form>
 <div id="skyNotice" role="status"></div>
 <div class="skyDock">
@@ -6957,7 +6957,8 @@ window.submitAiDraw = submitAiDraw;
 // 航迹回放状态机 (含语音同步)
 // ══════════════════════════════════════════════════════════════
 (function() {
-  var STATE = { LIVE: 0, PLAYING: 1, PAUSED: 2 };
+  var STATE = { LIVE: 0, PLAYING: 1, PAUSED: 2, LOADING: 3 };
+  var pendingReplay=null, replayMessageTimer;
   var state = STATE.LIVE;
 
   // 回放数据
@@ -7024,18 +7025,22 @@ window.submitAiDraw = submitAiDraw;
   function updateUI() {
     var isReplay = state !== STATE.LIVE;
     var isPlaying = state === STATE.PLAYING;
-    el.playPause.textContent = isPlaying ? '⏸' : '▶';
+    var loading=state===STATE.LOADING;
+    el.playPause.disabled=loading;
+    el.playPause.textContent = loading ? '…' : isPlaying ? '⏸' : '▶';
     el.playPause.className = 'pb-btn' + (isPlaying ? ' active' : '');
-    el.status.textContent = isReplay ? '● 回放' : '● 实时';
+    el.status.textContent = loading ? '加载数据中…' : isReplay ? '● 回放' : '● 实时';
     el.status.className = 'pb-status ' + (isReplay ? 'replay' : 'live');
     window._replayActive = isReplay;
-    [el.rewind, el.stepBack, el.stepFwd, el.skipEnd].forEach(function(b) { b.disabled = !isReplay; });
+    window._replayHudStatus=loading?'加载数据中…':isPlaying?'回放 '+replaySpeed+'×':isReplay?'已暂停':'';
+    if(window._live3dActive && window._refreshRadarClock) window._refreshRadarClock();
+    [el.rewind, el.stepBack, el.stepFwd, el.skipEnd].forEach(function(b) { b.disabled = !isReplay || loading; });
     el.date.disabled = isReplay;
     el.hour.disabled = isReplay;
     el.min.disabled = isReplay;
     el.sec.disabled = isReplay;
     el.duration.disabled = isReplay;
-    el.progress.disabled = !isReplay;
+    el.progress.disabled = !isReplay || loading;
   }
 
   function showReplayLoading() { var e=document.getElementById('replay-loading');if(e)e.style.display='flex'; }
@@ -7225,13 +7230,19 @@ window.submitAiDraw = submitAiDraw;
     Object.keys(_asrAudios).forEach(_stopSectorVoice);
   }
 
+  function replayFailed(message){
+    stopReplay();
+    el.status.textContent=window._replayHudStatus=message;
+    if(window._refreshRadarClock) window._refreshRadarClock();
+    replayMessageTimer=setTimeout(function(){if(state===STATE.LIVE) updateUI();},6000);
+  }
   // ── 开始回放 ──
   function startReplay() {
     try {
     if (state !== STATE.LIVE) stopReplay();
+    clearTimeout(replayMessageTimer);
+    state = STATE.LOADING;
     window._replayActive = true;
-    state = STATE.PAUSED;
-    updateUI();
     // 进入回放 → 停止实时语音监听（回放语音由勾选扇区驱动）
     if (typeof window.syncSectorVoiceLive === 'function') window.syncSectorVoiceLive();
 
@@ -7253,6 +7264,11 @@ window.submitAiDraw = submitAiDraw;
     replayStartTime = startTS;
     replayCurrentTime = startTS;
     replayEndTime = endTS;
+    window._replayClockMs=startMs;
+    updateUI();
+    updateTimeLabel(startTS);
+    updateProgress();
+    if(window._live3dActive && window.liveApplyTracks) window.liveApplyTracks();
 
     // 启动语音轮询（地图“扇区”弹窗勾选了扇区才播，可多选）
     var sectorCodes = Array.from(_WATCHED_SECTORS || []);
@@ -7267,20 +7283,24 @@ window.submitAiDraw = submitAiDraw;
     }
 
     var url = '/api/radar_history?from=' + encodeURIComponent(startTS) + '&to=' + encodeURIComponent(endTS);
-    var xhr = new XMLHttpRequest();
+    var xhr = pendingReplay = new XMLHttpRequest();
     xhr.open('GET', url);
     xhr.responseType = 'json';
+    xhr.timeout=180000;
     xhr.onprogress = function(e) {
+      if(xhr!==pendingReplay) return;
       if (e.lengthComputable) { showReplayLoading(Math.round(e.loaded/e.total*100)); }
     };
     xhr.onload = function() {
-      hideReplayLoading();
+      if(xhr!==pendingReplay) return;
+      pendingReplay=null;
+      try {
       var data = xhr.response;
-      if (!data || !Array.isArray(data)) {
-        window._replayActive = false; state = STATE.LIVE; updateUI(); return;
+      if (xhr.status!==200 || !Array.isArray(data)) {
+        return replayFailed('加载失败，请重试');
       }
       historyPoints = data;
-      var byCs = {};
+      var byCs = Object.create(null);
       for (var i = 0; i < historyPoints.length; i++) {
         var pt = historyPoints[i];
         pt.timeMs = Date.parse(pt.ts);
@@ -7290,20 +7310,24 @@ window.submitAiDraw = submitAiDraw;
         byCs[cs].push(pt);
       }
       for (var cs in byCs) byCs[cs].sort(function(a,b){return a.timeMs-b.timeMs;});
+      if(!Object.keys(byCs).length) return replayFailed('该时段无雷达数据');
       replayTracks = byCs;
+      hideReplayLoading();
       state = STATE.PLAYING;
       updateUI();
       window._radarTracks = [];
       updateReplayFrame(replayCurrentTime);
       startPlaybackClock();
       _startVoice();
+      } catch(e){console.error('[REPLAY] load:',e);replayFailed('回放加载失败');}
     };
-    xhr.onerror = xhr.onabort = function() {
-      hideReplayLoading();
-      window._replayActive = false; state = STATE.LIVE; updateUI();
+    xhr.onerror = xhr.onabort = xhr.ontimeout = function(e) {
+      if(xhr!==pendingReplay) return;
+      pendingReplay=null;
+      replayFailed(e.type==='timeout'?'加载超时，请缩短时段':'加载失败，请重试');
     };
     xhr.send();
-    } catch(e) { console.error('[REPLAY] startReplay:', e); hideReplayLoading(); }
+    } catch(e) { console.error('[REPLAY] startReplay:', e); replayFailed('回放启动失败'); }
   }
 
   // 10Hz 数据刷新与逐帧绘制共享同一条时间轴，定时器抖动不改变播放速度。
@@ -7398,6 +7422,7 @@ window.submitAiDraw = submitAiDraw;
   }
 
   function updateTimeLabel(ts) {
+    if(window._live3dActive && window._refreshRadarClock) window._refreshRadarClock();
     var el2 = document.getElementById('mapTimeLabel');
     if (!el2) return;
     if (ts) {
@@ -7429,6 +7454,10 @@ window.submitAiDraw = submitAiDraw;
   }
 
   function stopReplay() {
+    var pending=pendingReplay;
+    pendingReplay=null;
+    if(pending) pending.abort();
+    hideReplayLoading();
     if (replayTimer) { clearInterval(replayTimer); replayTimer = null; }
     _stopAsrPolling();
     state = STATE.LIVE;
@@ -7545,6 +7574,7 @@ window.submitAiDraw = submitAiDraw;
   el.speed.addEventListener('change', function() {
     if(state===STATE.PLAYING && replayTimer) anchorReplay(window._replayRenderTime(performance.now()));
     replaySpeed = parseInt(el.speed.value) || 4;
+    updateUI();
     Object.keys(_asrAudios).forEach(function(sc) {
       var au = _asrAudios[sc];
       if (au) {
@@ -7557,6 +7587,7 @@ window.submitAiDraw = submitAiDraw;
   initSelects();
 
   el.playPause.addEventListener('click', function() {
+    if(state===STATE.LOADING) return;
     if (state === STATE.LIVE) { startReplay(); }
     else if (state === STATE.PLAYING) { pauseReplay(); }
     else {
@@ -11073,7 +11104,7 @@ document.addEventListener('keydown', function(e) {
     }
     if (zoomDir) {
       v.dist *= (zoomDir > 0 ? ZOOM_OUT : ZOOM_IN);
-      v.dist = Math.max(ground * 0.15, Math.min(ground * 4, v.dist));
+      v.dist = Math.max(sc.follow ? liveMinDistance(sc.dims.h) : ground * 0.15, Math.min(ground * 4, v.dist));
     }
   }
   // ── GL 模式：直接操作相机球坐标（OrbitControls.update 会以相机当前位置为准） ──
@@ -11085,7 +11116,7 @@ document.addEventListener('keydown', function(e) {
       sph.theta -= dsx * KEY_STEP;
       sph.phi = Math.max(0.05, Math.min(Math.PI * 0.495, sph.phi - dsy * KEY_STEP));
     }
-    if (zoomDir) sph.radius = Math.max(ground * 0.15, Math.min(ground * 4, sph.radius * (zoomDir > 0 ? ZOOM_OUT : ZOOM_IN)));
+    if (zoomDir) sph.radius = Math.max(sc.follow ? ctl.minDistance : ground * 0.15, Math.min(ground * 4, sph.radius * (zoomDir > 0 ? ZOOM_OUT : ZOOM_IN)));
     sph.makeSafe();
     cam.position.copy(ctl.target).add(new THREE.Vector3().setFromSpherical(sph));
     if (panPx && (dsx || dsy)) {       // Ctrl+方向：相机+target 同步平移，地图朝按键方向移动
@@ -11273,6 +11304,7 @@ function updateLiveSymbols(sc){
 }
 function setTerrainScale(scale){
   var sc=_live.scene, factor=scale/_liveHeightScale;
+  if(sc.follow) sc.follow.y*=factor;
   _liveHeightScale=scale;
   _$('skyScale').textContent=scale+'×';
   try{localStorage.setItem('live3dTerrainScale',String(scale));}catch(e){}
@@ -11306,6 +11338,63 @@ function setTerrainScale(scale){
     sc._staticKey=sc._lastKey=null;
   }
 }
+window.refreshTrackButton=function(){
+  var follow=_live.scene && _live.scene.follow, btn=_$('skyTrack');
+  var same=follow && follow.cs===_$('skyCall').value.trim().toUpperCase();
+  btn.textContent=same?'退出跟踪':'跟踪';
+  btn.style.color=same?'#ffd37a':'';
+  btn.title=follow?'正在跟踪 '+follow.cs+'，平移退出':'从飞机后上方持续跟踪';
+};
+function clearCameraInertia(sc){
+  if(sc.mode!=='gl') return;
+  var ctl=sc.controls, damping=ctl.enableDamping;
+  ctl.enableDamping=false;
+  ctl.update();
+  ctl.enableDamping=damping;
+}
+function endFollow(sc,restore){
+  if(!sc || !sc.follow) return;
+  var saved=sc.follow.saved;
+  sc.follow=null;
+  window.refreshTrackButton();
+  if(!restore) return;
+  if(sc.mode==='gl'){
+    clearCameraInertia(sc);
+    sc.camera.position.copy(saved.position);
+    sc.controls.target.copy(saved.target);
+    sc.controls.update();
+  }else{
+    Object.assign(sc.view,saved);
+    sc._staticKey=sc._lastKey=null;
+  }
+}
+function followFrame(sc){
+  var tr=sc.follow;
+  if(!tr) return;
+  var gl=sc.mode==='gl', v=sc.view, t=gl?sc.controls.target:null;
+  // 平移改变观察中心，缩放和旋转只改变相机相对中心的偏移。
+  if(Math.hypot((gl?t.x:v.tx)-tr.x,(gl?t.y:v.cy)-tr.y,(gl?t.z:v.tz)-tr.z)>.001){
+    endFollow(sc,false);
+    return;
+  }
+  var flight=_live.byCs && _live.byCs[tr.cs];
+  if(!flight || _live.radarHidden || tr.mode!==_live.dataMode){
+    endFollow(sc,true);
+    return;
+  }
+  var f=flight.visual||flight;
+  var x=(f.lon-sc.lon0)*sc.mLon, y=f.alt*_liveHeightScale, z=-(f.lat-sc.lat0)*sc.mLat;
+  var turn=_liveHdDelta(tr.hd,f.hd)*Math.PI/180;
+  if(gl){
+    var p=sc.camera.position, dx=p.x-t.x, dz=p.z-t.z;
+    var c=Math.cos(turn), s=Math.sin(turn);
+    p.set(x+dx*c-dz*s,y+(p.y-t.y),z+dx*s+dz*c);
+    t.set(x,y,z);
+  }else{
+    v.tx=x;v.cy=y;v.tz=z;v.yaw+=turn;
+  }
+  tr.x=x;tr.y=y;tr.z=z;tr.hd=f.hd;
+}
 window.skyView=function(action){
   var sc=_live.scene;
   if(!sc) return;
@@ -11329,13 +11418,18 @@ window.skyView=function(action){
   if(action==='top') pitch=Math.PI/2-.001;
   if(action==='oblique') pitch=.55;
   if(action==='all'){
+    endFollow(sc,false);
     x=z=az=0;y=_liveBox.altMax*_liveHeightScale*.35;pitch=1.45;
     dist=sc.ground*.78*Math.max(1,innerHeight/innerWidth);
   }
   if(action==='focus'){
     var cs=_$('skyCall').value.trim().toUpperCase();
+    if(sc.follow && (!cs || cs===sc.follow.cs)){
+      endFollow(sc,true);
+      return;
+    }
     var f=_live.flights.find(function(a){return a.cs===cs;});
-    if(!f || _liveRadarOff()){
+    if(!f || cs==='----' || _liveRadarOff()){
       _$('skyNotice').textContent='当前视图未找到该呼号';
       clearTimeout(skyTimeout);
       skyTimeout=setTimeout(function(){_$('skyNotice').textContent='';},2800);
@@ -11343,7 +11437,12 @@ window.skyView=function(action){
     }
     f=f.visual||f;
     x=(f.lon-sc.lon0)*sc.mLon;z=-(f.lat-sc.lat0)*sc.mLat;y=f.alt*_liveHeightScale;
-    pitch=.41;az=-f.hd*Math.PI/180+2.32;dist=sc.planeSize*4;
+    var saved=sc.follow?sc.follow.saved:gl?
+      {position:sc.camera.position.clone(),target:t.clone()}:Object.assign({},v);
+    clearCameraInertia(sc);
+    sc.follow={cs:cs,saved:saved,x:x,y:y,z:z,hd:f.hd,mode:_live.dataMode};
+    pitch=Math.PI/4;az=-f.hd*Math.PI/180;dist=sc.planeSize*6;
+    window.refreshTrackButton();
     _$('skyNotice').textContent='';
   }
   if(gl){
@@ -11358,16 +11457,17 @@ window.skyView=function(action){
 };
 function _paintLiveClock() {
   var off=_liveRadarOff(), count=off?0:_live.flights.length;
-  _$('skyMode').textContent=off?'已关闭':window._replayActive?'回放':!skyLast?'等待数据':Date.now()-skyLast>8000?'更新延迟':count?'实时':'暂无目标';
+  _$('skyMode').textContent=window._replayHudStatus || (off?'已关闭':window._replayActive?'回放':!skyLast?'等待数据':Date.now()-skyLast>8000?'更新延迟':count?'实时':'暂无目标');
   _$('skyCount').textContent=count;
 
   var el = _$('live3dUtc');
   if (!el) return;
-  var d = new Date();
+  var d = window._replayActive ? new Date(window._replayClockMs) : new Date();
   el.textContent = ('0' + d.getUTCHours()).slice(-2) + ':' +
                    ('0' + d.getUTCMinutes()).slice(-2) + ':' +
                    ('0' + d.getUTCSeconds()).slice(-2);
 }
+window._refreshRadarClock=_paintLiveClock;
 function startLiveClock() {
   if (_live.clock) clearInterval(_live.clock);
   _paintLiveClock();
@@ -11399,6 +11499,7 @@ function _liveObjectsVisible(v) {
   }
 }
 function _hideLiveObjects() {
+  endFollow(_live.scene,true);
   if (_live.radarHidden) return;           // 已隐藏：避免回放推送时每帧重复触发兼容模式重绘
   _live.radarHidden = true;
   if(_live.scene) _live.scene.motionMode=null;
@@ -11421,6 +11522,7 @@ window.syncLiveRadar = function() {
 };
 
 window.closeLive3D = function() {
+  endFollow(_live.scene,true);
   _saveLiveView();                     // v3.6.8 退出前记录当前 3D 视角（相机/地图中心/缩放/旋转）
   window._live3dActive = false;
   if (_live.timer) { clearInterval(_live.timer); _live.timer = 0; }
@@ -13382,6 +13484,7 @@ function _liveLabelVisible(cs) {
 function _liveSelectPlane(cs) {
   if (!cs) return;
   _$('skyCall').value = cs === '----' ? '' : cs;
+  window.refreshTrackButton();
   _$('skyNotice').textContent = '';
   // 点击后希望达到的显示状态 = 当前实际可见性的反转（当前可见→想隐藏，当前隐藏→想显示）
   var wantShow = !_liveLabelVisible(cs);
@@ -14500,6 +14603,7 @@ function startLiveLoop() {
     last = now;
     try {                                        // v3.6.13 单帧渲染异常不再让画面静默冻结
     advanceMotion(sc,performance.now());
+    followFrame(sc);
     if (sc.mode === 'gl') {
       sc.controls.update();
       updateLiveSymbols(sc);
