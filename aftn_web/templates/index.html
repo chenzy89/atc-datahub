@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ATC综合数据中心 v4.2.1</title>
+<title>ATC综合数据中心 v4.2.2</title>
 <style>
 /* ══════════════════════════════════════════════
    Dark Professional Theme
@@ -660,7 +660,7 @@ canvas#radarMap {
 
 <div class="header">
   <h1>🛩 ATC综合数据中心</h1>
-  <span class="badge">v4.2.1</span> <a href="/operations" target="_blank" rel="noopener" style="color:inherit">运行日报</a>
+  <span class="badge">v4.2.2</span> <a href="/operations" target="_blank" rel="noopener" style="color:inherit">运行日报</a>
   <button class="ai-gear-btn" onclick="openAiConfig()" title="AI 工具配置（API Keys）">⚙️</button>
 </div>
 
@@ -1314,6 +1314,51 @@ canvas#radarMap {
 <div class="panel" id="panel-map">
   <div class="map-container">
     <canvas id="radarMap"></canvas>
+    <canvas id="quickCanvas" hidden style="position:absolute;left:0;top:0;pointer-events:none"></canvas>
+    <aside id="quickHud" hidden>
+      <div id="qrCode"></div><div id="qrName"></div>
+      <div id="qrTime"></div><div id="qrDate"></div>
+      <div id="qrTotals"><span>进港 <b id="qrArr">0</b></span>　离港 <b id="qrDep">0</b></div>
+      <div id="qrHours" aria-label="UTC 每小时起降架次"></div>
+    </aside>
+    <style>
+      .map-container:has(#quickPanel:not([hidden])){background:#050a19}
+      .map-container:has(#quickPanel:not([hidden])) #radarMap{opacity:.34;filter:grayscale(.8)}
+      .map-container:has(#quickPanel:not([hidden])) .map-top-clock{display:none}
+      #quickHud{position:absolute;left:4%;top:14%;color:#f2f5ff;font:14px "Segoe UI",sans-serif;letter-spacing:.5px;pointer-events:none;text-shadow:0 1px 6px #020818}
+      #qrCode,#qrTime{font:200 clamp(34px,5vw,74px)/1.1 "Segoe UI Light","Segoe UI",sans-serif;letter-spacing:.05em}
+      #qrTime{margin-top:clamp(16px,23vh,300px);font-variant-numeric:tabular-nums;letter-spacing:0}
+      #qrTime small{font-size:.46em;color:#bdc9dd}
+      #qrName,#qrDate{font-size:12px;color:#bdc9dd}
+      #qrTotals{margin:9px 0}
+      #qrTotals span{color:#ffc363}
+      #qrHours{display:flex;gap:3px;align-items:flex-end;height:32px;pointer-events:auto}
+      #qrHours button{cursor:pointer;padding:0;width:6px;border:0;opacity:.55}
+      #qrHours button:hover,#qrHours button.current{opacity:1;box-shadow:0 0 6px #fff9}
+      @media(max-height:620px){ #qrTime{margin-top:6px}#quickHud{top:55px}#qrCode,#qrTime{font-size:32px}}
+      #quickPanel{position:absolute;z-index:24;bottom:18px;left:50%;transform:translateX(-50%);width:min(760px,94%);box-sizing:border-box;background:#07192bf5;border:1px solid #34637c;border-radius:12px;padding:12px 16px;color:#ddecfa;box-shadow:0 8px 30px #0006;font-size:13px}
+      #quickPanel .qrRow{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+      #quickPanel button,#quickPanel select,#quickPanel input:not([type=range]){font:inherit;color:inherit;background:#112c44;border:1px solid #31516a;border-radius:6px;padding:6px 10px;color-scheme:dark}
+      #quickPanel button,#quickPanel select{cursor:pointer}
+      #quickPanel #qrStart{background:#57deee;color:#062134;font-weight:bold}
+      #quickPanel :disabled{opacity:.5;cursor:default}
+      #qrSeek{width:100%;accent-color:#58dcec;margin:12px 0 7px}
+      #qrInfo{margin-left:auto;color:#aac6dc}
+    </style>
+    <section id="quickPanel" hidden aria-label="机场快速回放">
+      <div class="qrRow"><strong>快速回放 · UTC</strong>
+        <input id="qrDay" type="date" aria-label="回放日期 UTC">
+        <select id="qrAirport" aria-label="回放机场"><option value="ZGSZ">ZGSZ 深圳宝安</option><option value="ZGSD">ZGSD 珠海金湾</option><option value="VMMC">VMMC 澳门国际</option></select>
+        <select id="qrSpeed" aria-label="快速回放倍速">
+          <option value="20" selected>20×</option><option value="30">30×</option><option value="40">40×</option>
+        </select>
+        <button id="qrStart">▶ 播放</button><button id="qrPause" disabled>暂停</button>
+        <button id="qrExit" style="margin-left:auto">退出</button>
+      </div>
+      <input id="qrSeek" type="range" aria-label="快速回放进度" min="0" max="86400" value="0" disabled>
+      <div class="qrRow"><span style="color:#ffc363">━ 进港</span><span style="color:#edf3ff">━ 离港</span>
+        <span id="qrInfo" role="status">选择日期和机场，播放全天航迹</span></div>
+    </section>
     <div class="map-top-clock">
       <div class="map-time-label" id="mapTimeLabel">--:--:-- UTC</div>
       <div class="coord-readout" id="coordBar"></div>
@@ -1331,6 +1376,7 @@ canvas#radarMap {
       <button class="map-tool-btn" onclick="openWatchSectorDialog()">扇区</button>
       <button class="map-tool-btn" onclick="openAiDraw()"> 作图</button>
       <button class="map-tool-btn" id="live3dBtn" onclick="toggleLive3D()">🌐 3D</button>
+      <button class="map-tool-btn" id="qrOpen">快速回放</button>
     </div>
     <!-- ── 航班搜索窗（空格键开/关，匹配航迹+标牌琥珀高亮）── -->
     <div class="track-search" id="trackSearchPanel">
@@ -1854,6 +1900,7 @@ var PS = 100;
 // Tabs
 // ═══════════════════════════════════════════════════════
 function switchTab(n) {
+  if(n!=='map' && window.closeQuickReplay) window.closeQuickReplay();
   document.querySelectorAll('.tab-btn').forEach(function(b) { b.classList.remove('active'); });
   document.querySelectorAll('.panel').forEach(function(p) { p.classList.remove('active'); });
   var btns = document.querySelectorAll('.tab-btn');
@@ -3558,6 +3605,7 @@ window.submitAiDraw = submitAiDraw;
       );
     }
     geo.updateScreen(displayW, displayH);
+    if(window.quickMapView) window.quickMapView(geo,displayW,displayH,dpr);
 
     canvas.width = displayW * dpr;
     canvas.height = displayH * dpr;
@@ -3589,7 +3637,7 @@ window.submitAiDraw = submitAiDraw;
     }
 
     // ── 航迹标牌 ──
-    if (_SHOW_RADAR && window._radarTracks && window._radarTracks.length > 0 && !mapError) {
+    if (!window._quickActive && _SHOW_RADAR && window._radarTracks && window._radarTracks.length > 0 && !mapError) {
       _labelRects = [];   // 重建本轮标牌命中区
       _speedRects = [];   // 重建本轮速度文字命中区
       for (var ti = 0; ti < window._radarTracks.length; ti++) {
@@ -6363,13 +6411,13 @@ window.submitAiDraw = submitAiDraw;
   var trackTimer = null;
   window._replayActive = false;
   function fetchTracks() {
-    if (window._replayActive) return;
+    if (window._replayActive || window._quickActive) return;
     if (window._live3dActive) return;   // v3.3.0 实时 3D 打开期间：2D 视图暂停轮询与重绘（3D 自己拉取数据）
     fetch('/api/radar_tracks')
       .then(function(r) { return r.json(); })
       .then(function(data) {
         // 回放开始后忽略迟到的实时数据
-        if (window._replayActive) return;
+        if (window._replayActive || window._quickActive) return;
         window._radarTracks = data;
         // 航迹刷新 → 同步航班搜索命中集与结果列表
         refreshSearchLive();
@@ -6942,7 +6990,7 @@ window.submitAiDraw = submitAiDraw;
   function pad(n) { return String(n).padStart(2,'0'); }
   function updateTimeLabel() {
     // 如果在回放模式，由回放引擎更新标签
-    if (window._replayActive) return;
+    if (window._replayActive || window._quickActive) return;
     var el = document.getElementById('mapTimeLabel');
     if (!el) return;
     var now = new Date();
@@ -14655,5 +14703,6 @@ document.addEventListener('keydown', function(e) {
 
 })();
 </script>
+<script src="/static/quick_replay.js"></script>
 </body>
 </html>
