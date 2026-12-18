@@ -5,6 +5,8 @@ const row={airport:'ZGSZ',adest:'ZGSZ',adep:'VMMC',points};
 const data=[row,{...row,adep:'ZGSD',adest:'VMMC'},{...row,adest:''},
   {...row,airport:'VMMC'},{...row,adep:'ZGSZ',adest:'ZGSD',points:points.map((p,i)=>[p[0],p[1],100+i*50,p[3]])}];
 const tracks=prepare(data,'ZGSZ');
+assert.equal(prepare([row,{...row,airport:'ZGSD',adest:'ZGSD'},{...row,airport:'VMMC',adest:'VMMC'},
+  {...row,airport:'VHHH',adest:'VHHH'}],'ZHAPP').length,3);
 assert.equal(tracks.length,2);
 assert.equal(tracks[0].end,30);
 assert.equal(tracks[1].arrival,false);

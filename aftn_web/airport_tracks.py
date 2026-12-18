@@ -211,6 +211,17 @@ def _empty_day(airports: dict[str, dict]) -> dict[str, Any]:
     }
 
 
+_scan_status = {}
+
+
+def _progress_lines(stream, day, size, phase):
+    for i, line in enumerate(stream):
+        if i % 4096 == 0:
+            percent = min(44, int(stream.buffer.fileobj.tell() * 45 / max(size, 1)))
+            _scan_status[day] = (phase * 45 + percent, phase)
+        yield line
+
+
 def _scan_day(date_str: str, airports: dict[str, dict]) -> dict[str, Any]:
     """扫描一天的雷达历史，返回各机场的进离场航迹（无水平范围限制）。"""
     path = _history_path(date_str)
@@ -237,7 +248,7 @@ def _scan_day(date_str: str, airports: dict[str, dict]) -> dict[str, Any]:
     total_points = 0
 
     with gzip.open(str(path), "rt", encoding="utf-8", errors="ignore") as fh:
-        for line in fh:
+        for line in _progress_lines(fh, date_str, path.stat().st_size, 0):
             i = line.find('"lt":')
             if i < 0:
                 continue
@@ -329,7 +340,7 @@ def _scan_day(date_str: str, airports: dict[str, dict]) -> dict[str, Any]:
                           math.cos(math.radians(cfg["center"]["lat"])))
                    for code, cfg in airports.items()}
         with gzip.open(str(path), "rt", encoding="utf-8", errors="ignore") as fh:
-            for line in fh:
+            for line in _progress_lines(fh, date_str, path.stat().st_size, 1):
                 i = line.find('"cs":"')
                 if i < 0:
                     continue
@@ -454,6 +465,7 @@ def _scan_day(date_str: str, airports: dict[str, dict]) -> dict[str, Any]:
 
 def _build_payload(date_str: str, airports: dict[str, dict]) -> dict[str, Any]:
     raw = _scan_day(date_str, airports)
+    _scan_status[date_str] = (90, 2)
     return {
         "v": _CACHE_VERSION,
         "date": date_str,
@@ -510,7 +522,10 @@ def _load_payload(date_str: str, airports: dict[str, dict]) -> dict[str, Any]:
             return hit[1]
 
         t0 = time.time()
-        payload = _build_payload(date_str, airports)
+        try:
+            payload = _build_payload(date_str, airports)
+        finally:
+            _scan_status.pop(date_str, None)
         logger.info("机场航迹扫描完成: %s（%.1fs）", date_str, time.time() - t0)
 
         _mem_cache[date_str] = (time.time(), payload, cfg_mtime)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import socket
 import sys
 import threading
@@ -12,6 +13,15 @@ from datetime import datetime
 from typing import Any, Optional
 
 logger = logging.getLogger("aftn_web.asr")
+
+
+def cmdwav_uri(raw: str) -> str | None:
+    """取录音根目录后的相对路径，跨服务器统一映射到本地挂载点。"""
+    path = raw.strip().replace("\\", "/")
+    match = re.search(r"(?:^|/)(?:asr-)?cmdwav/+", path, re.IGNORECASE)
+    if not match:
+        return None
+    return "file:///mnt/asr-cmdwav/" + path[match.end():]
 
 
 class AsrReceiver:
@@ -232,7 +242,7 @@ class AsrReceiver:
 
     @staticmethod
     def _normalize_wavpath(raw: str) -> str:
-        r"""Windows 语音文件路径 → 浏览器可访问路径
+        r"""Linux / Windows 语音文件路径 → 浏览器可访问路径
 
         D:\asr-cmdwav\2026.08.04utc\...\x.wav
             → file:///mnt/asr-cmdwav/2026.08.04utc/.../x.wav
@@ -241,6 +251,9 @@ class AsrReceiver:
         if not raw:
             return ""
         p = str(raw).strip()
+        mounted = cmdwav_uri(p)
+        if mounted:
+            return mounted
         # 已是 file:// 协议（原样，仅规整斜杠）
         if p.startswith("file://"):
             return p.replace("\\", "/")
@@ -248,7 +261,6 @@ class AsrReceiver:
         if p.startswith("/"):
             return "file://" + p.replace("\\", "/")
         # Windows 盘符路径: D:\... 或 D:/... → file:///mnt/...
-        import re
         m = re.match(r'^[A-Za-z]:[\\/]+(.*)$', p)
         if m:
             return "file:///mnt/" + m.group(1).replace("\\", "/")

@@ -1,12 +1,15 @@
 (() => {
   'use strict';
   const fade=600; // 历史时间十分钟，20× 下为 30 秒
+  const approach=['ZGSZ','ZGSD','VMMC'];
   const opacity=age=>Math.max(0,1-Math.max(0,age)/fade);
   function prepare(rows,airport){
     const result=[];
     for(const row of rows){
-      if(row.airport!==airport || (row.adep!==airport && row.adest!==airport)) continue;
-      const arrival=row.adest===airport && (row.adep!==airport || row.type==='ARRIVAL');
+      const code=row.airport;
+      if(airport==='ZHAPP'?!approach.includes(code):code!==airport) continue;
+      if(row.adep!==code && row.adest!==code) continue;
+      const arrival=row.adest===code && (row.adep!==code || row.type==='ARRIVAL');
       let pts=row.points.filter(p=>p.length>=4 && p.every(Number.isFinite) && p[3]>=0 && p[3]<86400)
         .sort((a,b)=>a[3]-b[3]);
       const airborne=pts.findIndex(p=>p[2]>30);
@@ -153,6 +156,7 @@
     draw();frame=requestAnimationFrame(step);
   }
   function reset(){
+    $('qrLoading').hidden=true;
     if(request) request.abort();
     request=null;tracks=[];time=0;seek.value=0;play(false);
     $('quickHud').hidden=true;lastSecond=-1;
@@ -171,23 +175,49 @@
     selection=day.value;
     const token=request=new AbortController();
     start.disabled=true;
-    info.textContent='正在读取 '+code+' 全天雷达记录…';
+    const combined=code==='ZHAPP', bar=$('qrLoading');
+    info.textContent='正在读取全天雷达记录…';
+    bar.hidden=false;
+    if(bar.removeAttribute) bar.removeAttribute('value');
+    const started=performance.now();
+    let busy=false;
+    const timer=window.setInterval && window.setInterval(async()=>{
+      if(busy || request!==token) return;
+      busy=true;
+      try{
+        const res=await fetch('/api/airport_tracks/progress?date='+selection,{signal:token.signal,cache:'no-store'});
+        const {percent,phase}=await res.json();
+        if(request!==token) return;
+        if(percent!=null){
+          bar.value=percent;
+          info.textContent=['识别起降航班','提取航迹','汇总航迹'][phase]+' · 约 '+percent+'%';
+        }else{
+          info.textContent=(bar.hasAttribute('value')?'整理并传输数据':'等待或读取缓存')+' · '+Math.floor((performance.now()-started)/1000)+' 秒';
+        }
+      }catch(e){ /* 进度查询失败不影响主请求 */ }
+      finally{busy=false;}
+    },900);
     try{
-      const query=new URLSearchParams({airport:code,date:selection,max_alt:6000});
+      const query=new URLSearchParams({airports:combined?approach.join(','):code,date:selection,max_alt:6000});
       const response=await fetch('/api/airport_tracks?'+query,{signal:token.signal});
+      if(request!==token) return;
+      if(timer) window.clearInterval(timer);
+      busy=true;
+      info.textContent='正在接收和解析航迹…';
+      bar.value=95;
       const data=await response.json();
       if(request!==token) return;
       if(!response.ok) throw Error(data.error||'读取失败');
       tracks=prepare(data.tracks,code);
       if(!tracks.length){info.textContent='当天没有可确认的该机场起降航迹';return;}
-      $('qrCode').textContent=names[code][0];
-      $('qrName').textContent=names[code][1]+' International Airport';
-      $('qrDate').textContent=selection+'  ·  UTC  /  '+code;
+      $('qrCode').textContent=combined?'ZH APP':names[code][0];
+      $('qrName').textContent=combined?'Zhuhai Approach control center, CAAC':names[code][1]+' International Airport';
+      $('qrDate').textContent=selection+'  ·  UTC  /  '+(combined?approach.join(' · '):code);
       $('quickHud').hidden=false;
       hours();
       if(geo){
-        geo.setCenter({...data.airports[code].center});
-        geo.setScale(135000/Math.min(geo.screenW,geo.screenH));
+        geo.setCenter(combined?{lat:22.32,lon:113.59}:{...data.airports[code].center});
+        geo.setScale((combined?220000:135000)/Math.min(geo.screenW,geo.screenH));
       }
       time=tracks[0].start;
       window.drawMap();
@@ -196,7 +226,8 @@
     }catch(e){
       if(request===token) info.textContent='读取失败 · '+e.message;
     }finally{
-      if(request===token){request=null;start.disabled=false;}
+      if(timer) window.clearInterval(timer);
+      if(request===token){request=null;start.disabled=false;bar.hidden=true;}
     }
   };
   $('qrOpen').onclick=()=>{

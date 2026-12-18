@@ -667,6 +667,16 @@ def create_app(config: AppConfig, db: Database, fdr_store: FDRStore | None = Non
             })
         return jsonify(result)
 
+    @app.get("/api/airport_tracks/progress")
+    def airport_progress():
+        from .airport_tracks import _scan_status
+        try:
+            day = date.fromisoformat(request.args.get("date","")).isoformat()
+        except ValueError:
+            return jsonify(error="日期无效"), 400
+        percent, phase = _scan_status.get(day, (None, None))
+        return jsonify(percent=percent, phase=phase)
+
     @app.route("/api/airport_tracks")
     def api_airport_tracks():
         """机场进离场航迹
@@ -1780,22 +1790,18 @@ def create_app(config: AppConfig, db: Database, fdr_store: FDRStore | None = Non
         result.sort(key=lambda r: (r.get("wavbegintime") or r.get("received_at") or ""))
         return jsonify(result)
 
+    from .exchange import register_exchange, find_voice
+    register_exchange(app, db, radar_history_store, _ai_token_valid)
+
     @app.route("/api/asr/wav")
     def api_asr_wav():
         """播放 ASR 语音文件：path=file:///mnt/asr-cmdwav/...（挂载目录映射）"""
         path = request.args.get("path", "")
-        if not path.startswith("file:///mnt/"):
-            return jsonify({"error": "仅允许访问 /mnt/ 下的语音文件"}), 400
-        rel = path[len("file:///mnt/"):]
-        full = Path("/mnt") / rel
         try:
-            full = full.resolve()
-        except Exception:
+            full = find_voice(path)
+        except ValueError:
             return jsonify({"error": "路径无效"}), 400
-        # 防路径穿越
-        if not str(full).startswith("/mnt/"):
-            return jsonify({"error": "路径越界"}), 400
-        if not full.is_file():
+        if not full:
             return jsonify({"error": "语音文件不存在"}), 404
         return send_file(str(full), mimetype="audio/wav", conditional=True)
 
